@@ -19,7 +19,7 @@ import anthropic
 import re
 import io
 from datetime import datetime
-from pydub import AudioSegment
+from .audio_playback import open_playback_audio
 from .shared import clients, get_current_character
 from .story_time import (
     add_message_timestamp,
@@ -353,41 +353,31 @@ def sync_play_audio(file_path):
         print("Audio playback skipped because stop was requested.")
         return
 
-    file_extension = Path(file_path).suffix.lstrip('.').lower()
-    
-    temp_wav_path = os.path.join(output_dir, 'temp_output.wav')
-    
-    if file_extension == 'mp3':
-        audio = AudioSegment.from_mp3(file_path)
-        audio.export(temp_wav_path, format="wav")
-        file_path = temp_wav_path
-    
-    wf = wave.open(file_path, 'rb')
-    p = pyaudio.PyAudio()
-    stream = None
-    try:
-        stream = p.open(format=p.get_format_from_width(wf.getsampwidth()),
-                        channels=wf.getnchannels(),
-                        rate=wf.getframerate(),
-                        output=True)
-        data = wf.readframes(1024)
-        while data and not is_audio_playback_stop_requested():
-            while is_audio_playback_pause_requested() and not is_audio_playback_stop_requested():
-                time.sleep(0.05)
-            if is_audio_playback_stop_requested():
-                break
-            stream.write(data)
-            data = wf.readframes(1024)
-            time.sleep(0)
-    finally:
-        if stream is not None:
-            try:
-                stream.stop_stream()
-            except Exception:
-                pass
-            stream.close()
-        wf.close()
-        p.terminate()
+    with open_playback_audio(file_path) as (sample_width, channels, sample_rate, blocks):
+        p = pyaudio.PyAudio()
+        stream = None
+        try:
+            stream = p.open(
+                format=p.get_format_from_width(sample_width),
+                channels=channels,
+                rate=sample_rate,
+                output=True,
+            )
+            for data in blocks:
+                while is_audio_playback_pause_requested() and not is_audio_playback_stop_requested():
+                    time.sleep(0.05)
+                if is_audio_playback_stop_requested():
+                    break
+                stream.write(data)
+                time.sleep(0)
+        finally:
+            if stream is not None:
+                try:
+                    stream.stop_stream()
+                except Exception:
+                    pass
+                stream.close()
+            p.terminate()
     print("Finished audio playback")
 
     pass
@@ -1605,14 +1595,7 @@ async def execute_once(question_prompt):
 
     await generate_speech(text_response, temp_audio_path)
 
-    if TTS_PROVIDER == 'elevenlabs':
-        # Convert MP3 to WAV if ElevenLabs is used
-        temp_wav_path = os.path.join(output_dir, 'temp_output.wav')
-        audio = AudioSegment.from_mp3(temp_audio_path)
-        audio.export(temp_wav_path, format="wav")
-        await play_audio(temp_wav_path)
-    else:
-        await play_audio(temp_audio_path)
+    await play_audio(temp_audio_path)
 
     os.remove(image_path)
     return text_response
