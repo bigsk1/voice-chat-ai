@@ -33,7 +33,7 @@ python setup_sparktts.py --cpu-only
 1. **Install dependencies:**
 
    ```bash
-   # For GPU (CUDA 12.4)
+   # For GPU (CUDA 12.6)
    pip install -r requirements_cuda_sparktts.txt
    
    # For CPU only
@@ -62,7 +62,7 @@ python setup_sparktts.py --cpu-only
 
 ## Python Version Notes
 
-- **Python 3.11+**: Recommended - full PyTorch 2.6+ CUDA support
+- **Python 3.11+**: Required
 
 ## Performance
 
@@ -85,7 +85,7 @@ python setup_sparktts.py --cpu-only
 python -c "import torch; print(torch.cuda.is_available())"
 
 # Reinstall CUDA PyTorch
-pip install torch torchaudio torchvision --index-url https://download.pytorch.org/whl/cu124
+pip install torch==2.14.1+cu126 torchaudio==2.11.0+cu126 torchvision==0.29.1+cu126 --index-url https://download.pytorch.org/whl/cu126
 ```
 
 ### "numpy version incompatible"

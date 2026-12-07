@@ -19,9 +19,9 @@ from textblob import TextBlob
 from pathlib import Path
 import re
 import io
-from pydub import AudioSegment
 from datetime import datetime
 import warnings
+from app.audio_playback import open_playback_audio
 from app.transcription import STT_SILENCE_DURATION, STT_SILENCE_THRESHOLD
 from app.openai_compat import build_openai_chat_payload
 from app.speechify_compat import speechify_caller_headers
@@ -231,37 +231,29 @@ def play_audio(file_path):
         print("Audio playback skipped because stop was requested.")
         return
 
-    file_extension = Path(file_path).suffix.lstrip('.').lower()
-    
-    temp_wav_path = os.path.join(output_dir, 'temp_output.wav')
-    
-    if file_extension == 'mp3':
-        audio = AudioSegment.from_mp3(file_path)
-        audio.export(temp_wav_path, format="wav")
-        file_path = temp_wav_path
-    
-    wf = wave.open(file_path, 'rb')
-    p = pyaudio.PyAudio()
-    stream = None
-    try:
-        stream = p.open(format=p.get_format_from_width(wf.getsampwidth()),
-                        channels=wf.getnchannels(),
-                        rate=wf.getframerate(),
-                        output=True)
-        data = wf.readframes(1024)
-        while data and not is_audio_playback_stop_requested():
-            stream.write(data)
-            data = wf.readframes(1024)
-            time.sleep(0)
-    finally:
-        if stream is not None:
-            try:
-                stream.stop_stream()
-            except Exception:
-                pass
-            stream.close()
-        wf.close()
-        p.terminate()
+    with open_playback_audio(file_path) as (sample_width, channels, sample_rate, blocks):
+        p = pyaudio.PyAudio()
+        stream = None
+        try:
+            stream = p.open(
+                format=p.get_format_from_width(sample_width),
+                channels=channels,
+                rate=sample_rate,
+                output=True,
+            )
+            for data in blocks:
+                if is_audio_playback_stop_requested():
+                    break
+                stream.write(data)
+                time.sleep(0)
+        finally:
+            if stream is not None:
+                try:
+                    stream.stop_stream()
+                except Exception:
+                    pass
+                stream.close()
+            p.terminate()
 
 # Model and device setup
 # device = 'cuda' if torch.cuda.is_available() else 'cpu'
@@ -293,11 +285,7 @@ def process_and_play(prompt, audio_file_pth):
         elevenlabs_text_to_speech(prompt, output_path)
         print(f"Generated audio file at: {output_path}")
         if os.path.exists(output_path):
-            # Convert MP3 to WAV if ElevenLabs is used
-            temp_wav_path = os.path.join(output_dir, 'temp_output.wav')
-            audio = AudioSegment.from_mp3(output_path)
-            audio.export(temp_wav_path, format="wav")
-            play_audio(temp_wav_path)
+            play_audio(output_path)
         else:
             print("Error: Audio file not found.")
     elif TTS_PROVIDER == 'kokoro':
@@ -1299,14 +1287,7 @@ def execute_once(question_prompt):
 
     generate_speech(text_response, temp_audio_path)
 
-    if TTS_PROVIDER == 'elevenlabs':
-        # Convert MP3 to WAV if ElevenLabs is used
-        temp_wav_path = os.path.join(output_dir, 'temp_output.wav')
-        audio = AudioSegment.from_mp3(temp_audio_path)
-        audio.export(temp_wav_path, format="wav")
-        play_audio(temp_wav_path)
-    else:
-        play_audio(temp_audio_path)
+    play_audio(temp_audio_path)
 
     os.remove(image_path)
 

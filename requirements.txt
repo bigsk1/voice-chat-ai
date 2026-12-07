@@ -1,19 +1,7 @@
 # Voice Chat AI - Core Dependencies
 # Python 3.11+ required
 #
-# NOTE: Install PyTorch FIRST based on your hardware:
-#
-# CPU only:
-#   pip install torch torchaudio torchvision --index-url https://download.pytorch.org/whl/cpu
-#
-# CUDA 12.1:
-#   pip install torch torchaudio torchvision --index-url https://download.pytorch.org/whl/cu121
-#
-# CUDA 12.4:
-#   pip install torch torchaudio torchvision --index-url https://download.pytorch.org/whl/cu124
-#
-# Then install this file:
-#   pip install -r requirements.txt
+# Install optional Spark-TTS and its PyTorch dependencies using INSTALL.md.
 
 # Audio processing
 PyAudio==0.2.14
@@ -25,9 +13,10 @@ pydub==0.25.1
 
 # Speech recognition (Faster Whisper for local transcription)
 faster-whisper==1.1.1
+setuptools>=84.1.0
 
 # NLP and language
-transformers==5.5.0
+transformers==5.17.0
 # 3.10.1 blocks packages installed in a repo-local virtualenv as CWD imports.
 nltk==3.10.4
 langid==1.1.6

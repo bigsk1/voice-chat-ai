@@ -1,20 +1,25 @@
 # CPU-optimized PyTorch and related libraries (no CUDA)
 # Compatible with Spark-TTS requirements
-# Python 3.10+ supported (3.11+ recommended)
-# Install with: uv pip install -r requirements_cpu_sparktts.txt --python .venv --index-strategy unsafe-best-match
+# Python 3.11+. Windows and Linux use CPU wheels from the PyTorch index.
+# macOS uses PyPI wheels for Apple Silicon (macOS 14+).
+# Install with: python -m pip install -r requirements_cpu_sparktts.txt
 --extra-index-url https://download.pytorch.org/whl/cpu
-torch>=2.4.0,<2.8.0
-torchaudio>=2.4.0,<2.8.0
-torchvision>=0.19.0,<0.23.0
+torch==2.14.1+cpu; sys_platform != "darwin"
+torch==2.14.1; sys_platform == "darwin"
+torchaudio==2.11.0+cpu; sys_platform != "darwin"
+torchaudio==2.11.0; sys_platform == "darwin"
+torchvision==0.29.1+cpu; sys_platform != "darwin"
+torchvision==0.29.1; sys_platform == "darwin"
 
 PyAudio==0.2.14
 numpy>=1.21.6,<1.28.0
 faster-whisper==1.1.1
+setuptools>=84.1.0
 soundfile==0.12.1    
 langid==1.1.6
 librosa==0.10.2.post1
 scipy==1.11.4
-transformers==5.5.0
+transformers==5.17.0
 # 3.10.1 blocks packages installed in a repo-local virtualenv as CWD imports.
 nltk==3.10.4
 pydantic==2.13.4

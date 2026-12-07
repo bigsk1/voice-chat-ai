@@ -87,12 +87,12 @@ Get up and running fast with Voice Chat AI! 🔊
    
    CPU only:
    ```bash
-   pip install torch torchaudio torchvision --index-url https://download.pytorch.org/whl/cpu
+   pip install torch==2.14.1+cpu torchaudio==2.11.0+cpu torchvision==0.29.1+cpu --index-url https://download.pytorch.org/whl/cpu
    ```
    
-   OR CUDA 12.4 (GPU):
+   OR CUDA 12.6 (GPU):
    ```bash
-   pip install torch torchaudio torchvision --index-url https://download.pytorch.org/whl/cu124
+   pip install torch==2.14.1+cu126 torchaudio==2.11.0+cu126 torchvision==0.29.1+cu126 --index-url https://download.pytorch.org/whl/cu126
    ```
 
    **Step B: Install core dependencies**
@@ -288,7 +288,7 @@ docker-compose up -d
 
 ### 🐳 Docker run
 
-**Base CPU image** - includes core app with OpenAI TTS, ElevenLabs, and Kokoro TTS support. Spark-TTS is NOT pre-installed (keeps image lean). You can optionally run `python setup_sparktts.py` inside the container to add Spark-TTS voice cloning. First run downloads the faster-whisper model (1GB) for transcription.
+**Base CPU image** - includes core app with OpenAI TTS, ElevenLabs, and Kokoro TTS support. Spark-TTS is NOT pre-installed (keeps image lean). You can optionally run `python setup_sparktts.py --cpu-only` inside the container to add Spark-TTS voice cloning. First run downloads the faster-whisper model (1GB) for transcription.
 
 > Remove the elevenlabs_voices.json volume mount if not using ElevenLabs.
 

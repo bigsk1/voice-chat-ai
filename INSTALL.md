@@ -43,6 +43,7 @@ sudo apt-get install portaudio19-dev python3-dev build-essential libasound2-dev 
 ### Windows
 
 - Python 3.11 or 3.12 installed
+- Optional Spark-TTS GPU setup uses CUDA 12.6 wheels. Use an NVIDIA driver compatible with CUDA 12.6.
 - FFmpeg in PATH ([download](https://ffmpeg.org/download.html))
 
 ### macOS
@@ -50,6 +51,8 @@ sudo apt-get install portaudio19-dev python3-dev build-essential libasound2-dev 
 ```bash
 brew install portaudio ffmpeg
 ```
+
+For Spark-TTS on Apple Silicon with macOS 14 or newer, run `python setup_sparktts.py --cpu-only` to install the macOS wheels from PyPI.
 
 ---
 
@@ -65,18 +68,16 @@ venv\Scripts\activate     # Windows
 
 # 2. Install PyTorch (choose ONE based on your hardware)
 # CPU only:
-pip install torch torchaudio torchvision --index-url https://download.pytorch.org/whl/cpu
+pip install torch==2.14.1+cpu torchaudio==2.11.0+cpu torchvision==0.29.1+cpu --index-url https://download.pytorch.org/whl/cpu
 
-# OR CUDA 12.1 (most compatible):
-pip install torch torchaudio torchvision --index-url https://download.pytorch.org/whl/cu121
-
-# OR CUDA 12.4 (newest):
-pip install torch torchaudio torchvision --index-url https://download.pytorch.org/whl/cu124
+# OR CUDA 12.6:
+pip install torch==2.14.1+cu126 torchaudio==2.11.0+cu126 torchvision==0.29.1+cu126 --index-url https://download.pytorch.org/whl/cu126
 
 # 3. Install core dependencies
 pip install -r requirements.txt
 
 # 4. (Optional) Install Spark-TTS for local voice cloning
+# Use --cpu-only if you selected CPU above.
 python setup_sparktts.py
 ```
 
@@ -85,20 +86,24 @@ python setup_sparktts.py
 #### Modern approach with pyproject.toml (Recommended)
 
 ```bash
-# 1. Core app only (no Spark-TTS)
-uv sync
+uv sync --locked
+```
 
-# OR with Spark-TTS (install PyTorch first, then sync with extra)
+For Spark-TTS on Windows or Linux, create the environment and choose the CPU or CUDA command that matches your hardware.
 
-# For CPU:
-uv pip install torch torchaudio torchvision --index-url https://download.pytorch.org/whl/cpu
-uv sync --extra sparktts
+```bash
+uv venv .venv --python 3.11
 
-# For CUDA 12.4:
-uv pip install torch torchaudio torchvision --index-url https://download.pytorch.org/whl/cu124
-uv sync --extra sparktts
+# CPU:
+uv pip install torch==2.14.1+cpu torchaudio==2.11.0+cpu torchvision==0.29.1+cpu --index-url https://download.pytorch.org/whl/cpu
 
-# 2. Activate environment
+# Or CUDA 12.6:
+uv pip install torch==2.14.1+cu126 torchaudio==2.11.0+cu126 torchvision==0.29.1+cu126 --index-url https://download.pytorch.org/whl/cu126
+
+# Sync the project and keep the PyTorch packages you installed above.
+uv sync --locked --inexact --extra sparktts
+
+# Activate environment
 source .venv/bin/activate  # Linux/Mac
 .venv\Scripts\activate     # Windows
 ```
@@ -111,15 +116,15 @@ uv venv .venv --python 3.11
 
 # 2. Install PyTorch (choose ONE)
 # CPU:
-uv pip install torch torchaudio torchvision --index-url https://download.pytorch.org/whl/cpu --python .venv
+uv pip install torch==2.14.1+cpu torchaudio==2.11.0+cpu torchvision==0.29.1+cpu --index-url https://download.pytorch.org/whl/cpu --python .venv
 
-# OR CUDA 12.4:
-uv pip install torch torchaudio torchvision --index-url https://download.pytorch.org/whl/cu124 --python .venv
+# OR CUDA 12.6:
+uv pip install torch==2.14.1+cu126 torchaudio==2.11.0+cu126 torchvision==0.29.1+cu126 --index-url https://download.pytorch.org/whl/cu126 --python .venv
 
 # 3. Install core dependencies
 uv pip install -r requirements.txt --python .venv
 
-# 4. (Optional) Install Spark-TTS
+# 4. (Optional) Install Spark-TTS. Add --cpu-only if you selected CPU above.
 python setup_sparktts.py
 ```
 
@@ -132,15 +137,15 @@ conda activate voice-chat-ai
 
 # 2. Install PyTorch (choose ONE)
 # CPU:
-pip install torch torchaudio torchvision --index-url https://download.pytorch.org/whl/cpu
+pip install torch==2.14.1+cpu torchaudio==2.11.0+cpu torchvision==0.29.1+cpu --index-url https://download.pytorch.org/whl/cpu
 
 # OR CUDA:
-pip install torch torchaudio torchvision --index-url https://download.pytorch.org/whl/cu121
+pip install torch==2.14.1+cu126 torchaudio==2.11.0+cu126 torchvision==0.29.1+cu126 --index-url https://download.pytorch.org/whl/cu126
 
 # 3. Install core dependencies
 pip install -r requirements.txt
 
-# 4. (Optional) Install Spark-TTS
+# 4. (Optional) Install Spark-TTS. Add --cpu-only if you selected CPU above.
 python setup_sparktts.py
 ```
 
@@ -172,7 +177,7 @@ Add Spark-TTS only if you want **local voice cloning**.
 
 ## Python Version
 
-- **Python 3.11+** - Recommended (full PyTorch 2.6+ CUDA support)
+- **Python 3.11+** - Required
 
 ## Troubleshooting
 

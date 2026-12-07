@@ -1,20 +1,21 @@
 # CUDA-enabled PyTorch and related libraries
 # Compatible with Spark-TTS requirements
-# Python 3.11+ recommended for PyTorch 2.6+ with CUDA
-# Install order: use --index-url to get CUDA version, then --index-strategy unsafe-best-match for other packages
-torch>=2.6.0,<2.8.0
-torchaudio>=2.6.0,<2.8.0
-torchvision>=0.21.0,<0.23.0
---extra-index-url https://download.pytorch.org/whl/cu124
+# Python 3.11+ and an NVIDIA driver compatible with CUDA 12.6.
+# Install with: python -m pip install -r requirements_cuda_sparktts.txt
+torch==2.14.1+cu126
+torchaudio==2.11.0+cu126
+torchvision==0.29.1+cu126
+--extra-index-url https://download.pytorch.org/whl/cu126
 
 PyAudio==0.2.14
 numpy>=1.21.6,<1.28.0
 faster-whisper==1.1.1
+setuptools>=84.1.0
 soundfile==0.12.1    
 langid==1.1.6
 librosa==0.10.2.post1
 scipy==1.11.4
-transformers==5.5.0
+transformers==5.17.0
 # 3.10.1 blocks packages installed in a repo-local virtualenv as CWD imports.
 nltk==3.10.4
 pydantic==2.13.4
