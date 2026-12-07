@@ -27,7 +27,7 @@ For users who want everything in one file:
 ### Method 1: Modular (Recommended)
 ```bash
 # Install PyTorch first
-pip install torch torchaudio torchvision --index-url https://download.pytorch.org/whl/cu124
+pip install torch==2.14.1+cu126 torchaudio==2.11.0+cu126 torchvision==0.29.1+cu126 --index-url https://download.pytorch.org/whl/cu126
 
 # Install core
 pip install -r requirements.txt
@@ -40,7 +40,7 @@ python download_sparktts_model.py
 ### Method 2: All-in-One
 ```bash
 # Everything including Spark-TTS
-uv pip install -r requirements_cuda_sparktts.txt --python .venv --index-strategy unsafe-best-match
+uv pip install -r requirements_cuda_sparktts.txt --python .venv
 python download_sparktts_model.py
 ```
 

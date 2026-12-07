@@ -28,9 +28,10 @@ dependencies = [
     
     # Speech recognition
     "faster-whisper==1.1.1",
+    "setuptools>=84.1.0",
     
     # NLP and language
-    "transformers==5.5.0",
+    "transformers==5.17.0",
     # 3.10.1 blocks packages installed in a repo-local virtualenv as CWD imports.
     "nltk==3.10.4",
     "langid==1.1.6",
@@ -82,16 +83,11 @@ Repository = "https://github.com/bigsk1/voice-chat-ai"
 Issues = "https://github.com/bigsk1/voice-chat-ai/issues"
 
 [build-system]
-requires = ["setuptools>=83.0.0"]
+requires = ["setuptools>=84.1.0"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
 packages = ["app"]
-
-[tool.uv]
-# Note: PyTorch extras (sparktts-cpu/cuda) will install from PyPI by default
-# For CUDA builds, install PyTorch separately first:
-# uv pip install torch torchaudio torchvision --index-url https://download.pytorch.org/whl/cu124
 
 [dependency-groups]
 dev = [

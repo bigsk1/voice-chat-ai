@@ -6,8 +6,8 @@ This script automates the setup of Spark-TTS for local voice cloning.
 Spark-TTS is OPTIONAL - the app works with OpenAI, ElevenLabs, and Kokoro TTS without it.
 
 Requirements:
-- Python 3.11+ (for best CUDA PyTorch support)
-- CUDA-capable GPU (optional, will use CPU otherwise)
+- Python 3.11+
+- CUDA 12.6-compatible NVIDIA driver for GPU mode (or pass --cpu-only)
 - ~5GB free disk space for model
 
 Usage:
@@ -22,11 +22,7 @@ from pathlib import Path
 def check_python_version():
     """Check if Python version is 3.11+"""
     if sys.version_info < (3, 11):
-        print(f"⚠️  Python 3.11+ recommended (you have {sys.version_info.major}.{sys.version_info.minor})")
-        print("   Spark-TTS will work but PyTorch 2.6+ CUDA support requires Python 3.11+")
-        response = input("Continue anyway? (y/n): ")
-        if response.lower() != 'y':
-            sys.exit(1)
+        sys.exit(f"Spark-TTS requires Python 3.11+ (found {sys.version_info.major}.{sys.version_info.minor}).")
 
 def check_uv_venv():
     """Check if we're in a uv-created venv (no pip by default)"""
@@ -59,22 +55,19 @@ def install_dependencies(cpu_only=False):
         pip_args = []
     
     try:
-        # Step 1: Install PyTorch
-        if cpu_only:
-            print("   Installing CPU PyTorch...")
-            subprocess.run(
-                pip_cmd + ["torch", "torchaudio", "torchvision", 
-                          "--index-url", "https://download.pytorch.org/whl/cpu"] + pip_args,
-                check=True
-            )
+        # TorchAudio 2.11 uses the stable PyTorch ABI for Torch 2.11 and later.
+        torch_packages = ["torch==2.14.1", "torchaudio==2.11.0", "torchvision==0.29.1"]
+        if sys.platform == "darwin":
+            print("   Installing Apple Silicon PyTorch from PyPI...")
+            torch_index = "https://pypi.org/simple"
         else:
-            print("   Installing CUDA PyTorch (12.4)...")
-            subprocess.run(
-                pip_cmd + ["torch", "torchaudio", "torchvision",
-                          "--index-url", "https://download.pytorch.org/whl/cu124"] + pip_args,
-                check=True
-            )
-        
+            backend = "cpu" if cpu_only else "cu126"
+            device = "CPU" if cpu_only else "CUDA 12.6"
+            print(f"   Installing PyTorch for {device}...")
+            torch_index = f"https://download.pytorch.org/whl/{backend}"
+            torch_packages = [f"{package}+{backend}" for package in torch_packages]
+        subprocess.run(pip_cmd + torch_packages + ["--index-url", torch_index] + pip_args, check=True)
+
         # Step 2: Install core dependencies
         print("   Installing core dependencies...")
         subprocess.run(
@@ -168,7 +161,7 @@ def main():
     print("=" * 60)
     
     # Parse arguments
-    cpu_only = "--cpu-only" in sys.argv
+    cpu_only = "--cpu-only" in sys.argv or sys.platform == "darwin"
     
     if cpu_only:
         print("\n🖥️  CPU-only mode selected")

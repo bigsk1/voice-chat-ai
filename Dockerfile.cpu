@@ -57,7 +57,7 @@ COPY sparktts /app/sparktts
 RUN pip install --upgrade pip && pip install --no-cache-dir -r /app/requirements.txt
 
 # Note: Spark-TTS is NOT pre-installed to keep image lean
-# Users can optionally run: python setup_sparktts.py inside the container
+# Users can optionally run: python setup_sparktts.py --cpu-only inside the container
 # or use OpenAI TTS, ElevenLabs, or Kokoro TTS
 
 # Expose the port that the app runs on
