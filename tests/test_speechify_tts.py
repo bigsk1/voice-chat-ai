@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 import app.app as app_module
 import app.main as main_module
 from app.main import _speechify_voice_options, app
+from app.speechify_compat import SPEECHIFY_CALLER_VERSION
 
 
 class FakeContent:
@@ -107,7 +108,7 @@ def test_speechify_voices_follows_cursor_pages(monkeypatch):
     assert calls[0][2]["headers"] == {
         "Authorization": "Bearer test-key",
         "Speechify-Caller": "voice-chat-ai",
-        "Speechify-Caller-Version": "1.4.1",
+        "Speechify-Caller-Version": SPEECHIFY_CALLER_VERSION,
     }
     assert calls[0][2]["params"]["model"] == "simba-3.5"
     assert calls[1][2]["params"]["cursor"] == "page2"
@@ -154,7 +155,7 @@ def test_speechify_tts_writes_wav_from_pcm_stream(monkeypatch, tmp_path):
     assert kwargs["headers"]["Authorization"] == "Bearer test-key"
     assert kwargs["headers"]["Accept"] == "audio/pcm"
     assert kwargs["headers"]["Speechify-Caller"] == "voice-chat-ai"
-    assert kwargs["headers"]["Speechify-Caller-Version"] == "1.4.1"
+    assert kwargs["headers"]["Speechify-Caller-Version"] == SPEECHIFY_CALLER_VERSION
     with wave.open(str(output_path), "rb") as wav:
         assert wav.getframerate() == 24000
         assert wav.getnchannels() == 1

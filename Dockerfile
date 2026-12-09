@@ -53,6 +53,7 @@ RUN mkdir -p /usr/share/alsa/alsa.conf.d && \
 
 # Copy only necessary files (base app without Spark-TTS models)
 COPY requirements.txt /app/requirements.txt
+COPY pyproject.toml /app/pyproject.toml
 COPY app /app/app
 COPY characters /app/characters
 COPY outputs /app/outputs
