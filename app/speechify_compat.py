@@ -1,8 +1,24 @@
 """Small helpers for talking to the Speechify API."""
 
+from importlib.metadata import version
+from pathlib import Path
+import tomllib
+
+
 SPEECHIFY_CALLER = "voice-chat-ai"
-# Keep in step with the version in pyproject.toml.
-SPEECHIFY_CALLER_VERSION = "1.4.1"
+
+
+def _caller_version():
+    manifest = Path(__file__).resolve().parents[1] / "pyproject.toml"
+    if manifest.is_file():
+        with manifest.open("rb") as handle:
+            project = tomllib.load(handle).get("project", {})
+        if project.get("name") == SPEECHIFY_CALLER:
+            return project["version"]
+    return version(SPEECHIFY_CALLER)
+
+
+SPEECHIFY_CALLER_VERSION = _caller_version()
 
 
 def speechify_caller_headers():

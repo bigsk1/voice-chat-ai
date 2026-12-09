@@ -1,0 +1,198 @@
+name: Release Voice Chat AI
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: Full SHA of the tested main commit
+        required: true
+        type: string
+      digest:
+        description: Image digest from the successful dry run (required to publish)
+        required: false
+        type: string
+      publish:
+        description: Publish versioned images and the GitHub release
+        default: false
+        type: boolean
+
+concurrency:
+  group: voice-chat-stable-release
+  cancel-in-progress: false
+
+env:
+  GHCR_IMAGE: ghcr.io/${{ github.repository }}
+  DOCKER_IMAGE: docker.io/${{ secrets.DOCKERHUB_USERNAME }}/voice-chat-ai
+
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      tag: ${{ steps.candidate.outputs.tag }}
+      digest: ${{ steps.candidate.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@v3
+      - name: Verify the commit, version, and published image
+        id: candidate
+        env:
+          EXPECTED_COMMIT: ${{ inputs.commit }}
+          APPROVED_DIGEST: ${{ inputs.digest }}
+          PUBLISH: ${{ inputs.publish }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF" != refs/heads/main || ! "$EXPECTED_COMMIT" =~ ^[a-f0-9]{40}$ || "$EXPECTED_COMMIT" != "$GITHUB_SHA" ]]; then
+            echo "::error::Run on main using its full tested commit SHA."
+            exit 1
+          fi
+
+          tag="$(python3 - <<'PYTHON'
+          import pathlib
+          import re
+          import tomllib
+
+          project = tomllib.loads(pathlib.Path("pyproject.toml").read_text())["project"]
+          packages = tomllib.loads(pathlib.Path("uv.lock").read_text())["package"]
+          version = project["version"]
+          if not re.fullmatch(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)", version):
+              raise SystemExit("Expected a stable MAJOR.MINOR.PATCH version")
+          if [p["version"] for p in packages if p["name"] == project["name"]] != [version]:
+              raise SystemExit("pyproject.toml and uv.lock disagree about the version")
+          notes = pathlib.Path(f"docs/releases/v{version}.md")
+          if not notes.is_file() or not notes.read_text(encoding="utf-8").strip():
+              raise SystemExit(f"Missing release notes: {notes}")
+          print(f"v{version}")
+          PYTHON
+          )"
+
+          latest="$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)"
+          if [[ "$tag" == "$latest" || "$(printf '%s\n%s\n' "$tag" "$latest" | sort -V | tail -n 1)" != "$tag" ]]; then
+            echo "::error::$tag must be newer than $latest."
+            exit 1
+          fi
+          existing="$(git ls-remote origin "refs/tags/$tag" "refs/tags/$tag^{}" | tail -n 1 | cut -f 1)"
+          if [[ -n "$existing" && "$existing" != "$GITHUB_SHA" ]]; then
+            echo "::error::The existing Git tag points to another commit."
+            exit 1
+          fi
+          builds="$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/docker-publish.yml/runs" \
+            -f branch=main -f event=push -f head_sha="$GITHUB_SHA" -f status=success --jq .total_count)"
+          if [[ "$builds" -lt 1 ]]; then
+            echo "::error::Wait for Docker Build and Publish to succeed on this commit."
+            exit 1
+          fi
+
+          ghcr_digest="$(docker buildx imagetools inspect "$GHCR_IMAGE:sha-$GITHUB_SHA" --format '{{.Manifest.Digest}}')"
+          hub_digest="$(docker buildx imagetools inspect "$DOCKER_IMAGE:sha-$GITHUB_SHA" --format '{{.Manifest.Digest}}')"
+          if [[ ! "$ghcr_digest" =~ ^sha256:[a-f0-9]{64}$ || "$ghcr_digest" != "$hub_digest" ]]; then
+            echo "::error::The two registries must contain the same image digest."
+            exit 1
+          fi
+          if [[ "${PUBLISH:-false}" == true && "$ghcr_digest" != "${APPROVED_DIGEST:-}" ]]; then
+            echo "::error::Enter the exact image digest printed by the dry run before publishing."
+            exit 1
+          fi
+          revision="$(docker buildx imagetools inspect "$GHCR_IMAGE@$ghcr_digest" \
+            --format '{{ index .Image.Config.Labels "org.opencontainers.image.revision" }}')"
+          if [[ "$revision" != "$GITHUB_SHA" ]]; then
+            echo "::error::The image revision does not match the source commit."
+            exit 1
+          fi
+
+          printf 'tag=%s\ndigest=%s\n' "$tag" "$ghcr_digest" >> "$GITHUB_OUTPUT"
+          printf 'Candidate %s at %s\nImage digest %s\n' "$tag" "$GITHUB_SHA" "$ghcr_digest" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Smoke test dependencies, dashboard, and character catalog
+        env:
+          IMAGE_DIGEST: ${{ steps.candidate.outputs.digest }}
+          RELEASE_TAG: ${{ steps.candidate.outputs.tag }}
+        run: |
+          set -euo pipefail
+          image="$GHCR_IMAGE@$IMAGE_DIGEST"
+          docker pull --platform linux/amd64 "$image"
+          docker run --rm --network none --entrypoint python "$image" -m pip check
+          docker run --rm --network none --entrypoint python \
+            -e PYTHON_DOTENV_DISABLED=1 -e HF_HUB_OFFLINE=1 -e RELEASE_TAG \
+            -e TTS_PROVIDER=kokoro -e MODEL_PROVIDER=ollama -e UI_SERVER_LOGS=false \
+            "$image" -c '
+          import os
+          from fastapi.testclient import TestClient
+          from app.main import app
+          from app.speechify_compat import SPEECHIFY_CALLER_VERSION
+
+          assert SPEECHIFY_CALLER_VERSION == os.environ["RELEASE_TAG"].removeprefix("v")
+
+          with TestClient(app) as client:
+              response = client.get("/")
+              response.raise_for_status()
+              assert "Voice Chat AI" in response.text
+              response = client.get("/characters")
+              response.raise_for_status()
+              assert response.json()
+          print("Dashboard and character catalog passed")
+          '
+
+  publish:
+    if: inputs.publish
+    needs: preflight
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Promote the tested image and publish the release
+        env:
+          RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
+          IMAGE_DIGEST: ${{ needs.preflight.outputs.digest }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          images=("$GHCR_IMAGE" "$DOCKER_IMAGE")
+          needs_tag=()
+          for image in "${images[@]}"; do
+            if found="$(docker buildx imagetools inspect "$image:$RELEASE_TAG" --format '{{.Manifest.Digest}}' 2>&1)"; then
+              if [[ "$found" != "$IMAGE_DIGEST" ]]; then
+                echo "::error::A versioned image tag already points to a different digest."
+                exit 1
+              fi
+            elif [[ "$found" == *"not found"* || "$found" == *"manifest unknown"* ]]; then
+              needs_tag+=("$image")
+            else
+              printf '%s\n' "$found" >&2
+              exit 1
+            fi
+          done
+
+          for image in "${needs_tag[@]}"; do
+            docker buildx imagetools create --prefer-index=false --tag "$image:$RELEASE_TAG" "$image@$IMAGE_DIGEST"
+          done
+          for image in "${images[@]}"; do
+            actual="$(docker buildx imagetools inspect "$image:$RELEASE_TAG" --format '{{.Manifest.Digest}}')"
+            if [[ "$actual" != "$IMAGE_DIGEST" ]]; then
+              echo "::error::Versioned image digest did not match the tested candidate."
+              exit 1
+            fi
+          done
+
+          gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --title "$RELEASE_TAG" --latest \
+            --notes-file "docs/releases/$RELEASE_TAG.md"

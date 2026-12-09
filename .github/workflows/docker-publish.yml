@@ -10,8 +10,6 @@ on:
       - '.gitignore'
       - '.github/workflows/**'
       - '!.github/workflows/docker-publish.yml'
-  release:
-    types: [ published ]
 
 env:
   GHCR_IMAGE: ghcr.io/${{ github.repository }}
@@ -61,6 +59,7 @@ jobs:
           tags: |
             type=ref,event=branch
             type=raw,value=latest,enable={{is_default_branch}}
+            type=sha,format=long,prefix=sha-
             type=sha,prefix={{date 'YYYYMMDD'}}-
           labels: |
             org.opencontainers.image.title=Voice Chat AI
@@ -68,6 +67,7 @@ jobs:
             org.opencontainers.image.vendor=${{ github.repository_owner }}
 
       - name: Build and push
+        id: build
         uses: docker/build-push-action@v5
         with:
           context: .
@@ -81,15 +81,14 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max,scope=${{ github.sha }}  # Avoid cache conflicts
 
-      - name: Export SBOM
+      - name: Export SBOM for the published image
+        env:
+          IMAGE_DIGEST: ${{ steps.build.outputs.digest }}
         run: |
           mkdir -p sbom
-          # Wait a moment for the image to be available
-          sleep 10
-          DIGEST=$(docker buildx imagetools inspect ${{ env.GHCR_IMAGE }}:main --raw)
-          echo "Image digest: $DIGEST"
-          docker buildx imagetools inspect ${{ env.GHCR_IMAGE }}@$DIGEST \
-            --format '{{ json .SBOM }}' > sbom/bom.json || echo "SBOM export failed but continuing"
+          docker buildx imagetools inspect "$GHCR_IMAGE@$IMAGE_DIGEST" \
+            --format '{{ json .SBOM.SPDX }}' > sbom/bom.json
+          jq -e '.SPDXID and .spdxVersion' sbom/bom.json > /dev/null
 
       # Optional: Upload SBOM
       - name: Upload SBOM
