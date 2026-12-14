@@ -23,6 +23,7 @@ document.addEventListener("DOMContentLoaded", function() {
 
     let isRecording = false;
     let hasStarted = false;
+    let transitionPending = false;
     let listeningIndicator = null;
     
     // For message queue management (like the main page)
@@ -30,6 +31,12 @@ document.addEventListener("DOMContentLoaded", function() {
     let isAISpeaking = false;
     let isAudioPaused = false;
     
+    function updateConversationButtons() {
+        const busy = transitionPending || websocket?.readyState !== WebSocket.OPEN;
+        startBtn.disabled = busy || hasStarted;
+        stopBtn.disabled = busy || !hasStarted;
+    }
+
     function connectWebSocket() {
         // Close existing connection if any
         if (websocket && websocket.readyState !== WebSocket.CLOSED) {
@@ -41,7 +48,7 @@ document.addEventListener("DOMContentLoaded", function() {
         
         websocket.onopen = function(event) {
             console.log("WebSocket connection established");
-            startBtn.disabled = false;
+            updateConversationButtons();
             resetPauseAudioButton(true);
             reconnectAttempts = 0; // Reset reconnect counter on successful connection
             displayMessage("Connected to server", "system-message");
@@ -113,8 +120,7 @@ document.addEventListener("DOMContentLoaded", function() {
                 setPauseAudioState(false);
             } else if (data.action === "conversation_stopped") {
                 hasStarted = false;
-                stopBtn.disabled = true;
-                startBtn.disabled = false;
+                updateConversationButtons();
                 resetPauseAudioButton(true);
                 micIcon.classList.remove('mic-on', 'mic-waiting', 'pulse-animation');
                 micIcon.classList.add('mic-off');
@@ -380,11 +386,9 @@ document.addEventListener("DOMContentLoaded", function() {
             return;
         }
         
-        // Disable start button and enable stop button
-        startBtn.disabled = true;
-        stopBtn.disabled = false;
+        transitionPending = true;
+        updateConversationButtons();
         resetPauseAudioButton(true);
-        hasStarted = true;
         
         // Clear any previous state
         micIcon.classList.remove('mic-on', 'mic-waiting', 'pulse-animation');
@@ -410,17 +414,17 @@ document.addEventListener("DOMContentLoaded", function() {
             },
             body: JSON.stringify(settings)
         })
-        .then(response => response.json())
-        .then(data => {
-            console.log("Start conversation response:", data);
+        .then(response => {
+            if (!response.ok) throw new Error(`Start failed (HTTP ${response.status})`);
+            hasStarted = true;
         })
         .catch(error => {
             console.error("Error starting conversation:", error);
             displayMessage("Error starting conversation. The server may be unresponsive.", "error-message");
-            // Reset buttons on error
-            startBtn.disabled = false;
-            stopBtn.disabled = true;
-            hasStarted = false;
+        })
+        .finally(() => {
+            transitionPending = false;
+            updateConversationButtons();
         });
     });
 
@@ -442,30 +446,25 @@ document.addEventListener("DOMContentLoaded", function() {
     });
     
     stopBtn.addEventListener('click', function() {
-        // Disable stop button and enable start button
-        stopBtn.disabled = true;
-        startBtn.disabled = false;
+        transitionPending = true;
+        updateConversationButtons();
         resetPauseAudioButton(true);
-        
-        console.log("Stopping enhanced conversation");
-        
-        // Send the stop command
-        fetch('/stop_enhanced_conversation', {
-            method: 'POST'
-        })
-        .then(response => response.json())
-        .then(data => {
-            console.log("Stop conversation response:", data);
+
+        fetch('/stop_enhanced_conversation', { method: 'POST' })
+        .then(response => {
+            if (!response.ok) throw new Error(`Stop failed (HTTP ${response.status})`);
             hasStarted = false;
         })
         .catch(error => {
             console.error("Error stopping conversation:", error);
             displayMessage("Error stopping conversation. The server may be unresponsive.", "error-message");
-            // Still enable start button even if error
-            startBtn.disabled = false;
+        })
+        .finally(() => {
+            transitionPending = false;
+            updateConversationButtons();
         });
     });
-    
+
     clearBtn.addEventListener('click', function() {
         // Clear the conversation by emptying the messages div 
         // (don't remove the div itself)
@@ -705,6 +704,6 @@ document.addEventListener("DOMContentLoaded", function() {
     fetchDefaultSettings();
     connectWebSocket();
     startHeartbeat();
-    stopBtn.disabled = true;
+    updateConversationButtons();
     resetPauseAudioButton(true);
 });

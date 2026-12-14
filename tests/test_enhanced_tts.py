@@ -1,5 +1,6 @@
 import asyncio
 import json
+import threading
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -155,3 +156,83 @@ def test_stop_requested_during_synthesis_skips_playback(speech):
 
     speech.play.assert_not_called()
     assert [event["action"] for event in speech.events] == ["ai_start_speaking", "ai_stop_speaking"]
+
+
+@pytest.mark.parametrize("during_playback", [False, True])
+def test_restart_waits_for_cancelled_speech_to_finish(speech, monkeypatch, during_playback):
+    monkeypatch.setattr(enhanced, "enhanced_conversation_active", False)
+    monkeypatch.setattr(enhanced, "enhanced_conversation_task", None)
+    monkeypatch.setattr(enhanced, "enhanced_voice", "echo")
+    monkeypatch.setattr(enhanced, "enhanced_speed", 1.0)
+    monkeypatch.setattr(enhanced, "conversation_history", [])
+    monkeypatch.setattr(enhanced, "_conversation_lock", asyncio.Lock())
+
+    async def run():
+        loop = asyncio.get_running_loop()
+        first_started = asyncio.Event()
+        cancelling = asyncio.Event()
+        finish_synthesis = asyncio.Event()
+        finish_playback = threading.Event()
+        restarted = asyncio.Event()
+
+        async def synthesize(text, *args, **kwargs):
+            if text == "First" and not during_playback:
+                first_started.set()
+                try:
+                    await asyncio.Event().wait()
+                except asyncio.CancelledError:
+                    cancelling.set()
+                    await finish_synthesis.wait()
+                    raise
+
+        def play(_path):
+            if during_playback and speech.play.call_count == 1:
+                loop.call_soon_threadsafe(first_started.set)
+                assert finish_playback.wait(5)
+                assert enhanced.is_enhanced_audio_stop_requested()
+
+        async def conversation():
+            if enhanced.enhanced_voice == "echo":
+                await enhanced.enhanced_text_to_speech("First")
+            else:
+                await enhanced.enhanced_text_to_speech("Second")
+                restarted.set()
+                await asyncio.Event().wait()
+
+        monkeypatch.setattr(enhanced, "enhanced_conversation_loop", conversation)
+        speech.synthesize.side_effect = synthesize
+        speech.play.side_effect = play
+        await enhanced.start_enhanced_conversation(voice="echo")
+        await asyncio.wait_for(first_started.wait(), 2)
+        first = enhanced.enhanced_conversation_task
+        enhanced.request_enhanced_audio_pause()
+        assert await enhanced.start_enhanced_conversation(voice="ash") == {"status": "already_running"}
+        assert enhanced.enhanced_voice == "echo"
+        assert enhanced.is_enhanced_audio_pause_requested()
+
+        stop = asyncio.create_task(enhanced.stop_enhanced_conversation())
+        try:
+            if not during_playback:
+                await asyncio.wait_for(cancelling.wait(), 2)
+            start = asyncio.create_task(enhanced.start_enhanced_conversation(voice="marin"))
+            await asyncio.sleep(0)
+            assert not start.done()
+            assert enhanced.is_enhanced_audio_stop_requested()
+            assert not any(e["action"] == "conversation_stopped" for e in speech.events)
+        finally:
+            finish_synthesis.set()
+            finish_playback.set()
+
+        await asyncio.wait_for(asyncio.gather(stop, start), 2)
+        await asyncio.wait_for(restarted.wait(), 2)
+        assert first.done()
+        assert enhanced.enhanced_conversation_task is not first
+        assert enhanced.enhanced_conversation_active
+        assert not enhanced.is_enhanced_audio_stop_requested()
+        assert not enhanced.is_enhanced_audio_pause_requested()
+        assert speech.synthesize.await_args.kwargs["voice"] == "marin"
+        assert speech.play.call_count == (2 if during_playback else 1)
+        assert not any(e["action"] == "error" for e in speech.events)
+        await enhanced.stop_enhanced_conversation()
+
+    asyncio.run(run())

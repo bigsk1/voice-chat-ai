@@ -46,7 +46,8 @@ from .openai_tts import (
 
 router = APIRouter()
 
-# Enhanced-specific variables
+# Serialize transitions so an old task cannot reset the next conversation.
+_conversation_lock = asyncio.Lock()
 enhanced_conversation_active = False
 enhanced_conversation_task = None
 enhanced_speed = normalize_hosted_speed(os.getenv("VOICE_SPEED"))
@@ -135,7 +136,7 @@ async def send_message_to_enhanced_clients(message):
     client_count = 0
     active_count = 0
     
-    for client in clients:
+    for client in tuple(clients):
         client_count += 1
         if not is_client_active(client):
             continue
@@ -257,6 +258,7 @@ async def enhanced_text_to_speech(text, detected_mood=None):
 
     if not text.strip() or is_enhanced_audio_stop_requested():
         return
+    playback = None
     try:
         await send_message_to_enhanced_clients({"action": "ai_start_speaking"})
         await synthesize_speech(
@@ -269,10 +271,16 @@ async def enhanced_text_to_speech(text, detected_mood=None):
         if is_enhanced_audio_stop_requested():
             return
         await send_message_to_enhanced_clients({"action": "audio_actually_playing"})
-        await asyncio.to_thread(sync_play_enhanced_audio, str(ENHANCED_AUDIO_PATH))
+        playback = asyncio.create_task(
+            asyncio.to_thread(sync_play_enhanced_audio, str(ENHANCED_AUDIO_PATH))
+        )
+        await asyncio.shield(playback)
     except asyncio.CancelledError:
-        # Cancelling to_thread does not stop its playback worker.
+        # Cancelling to_thread cannot interrupt a blocking device write. Keep
+        # the stop flag set until the worker closes the stream and the WAV.
         request_enhanced_audio_stop()
+        if playback is not None:
+            await asyncio.gather(playback, return_exceptions=True)
         raise
     except Exception as exc:
         detail = str(exc) if isinstance(exc, SpeechError) else "Could not generate or play OpenAI speech."
@@ -625,7 +633,14 @@ async def enhanced_chat_completion(prompt, system_message, mood_prompt, conversa
         return f"Error: {str(e)}"
 
 async def start_enhanced_conversation(character=None, speed=None, model=None, voice=None, ttsModel=None, transcriptionModel=None):
-    """Start a new enhanced conversation."""
+    """Start only after the previous conversation has finished stopping."""
+    async with _conversation_lock:
+        if enhanced_conversation_active:
+            return {"status": "already_running"}
+        return await _start_enhanced_conversation(character, speed, model, voice, transcriptionModel)
+
+
+async def _start_enhanced_conversation(character, speed, model, voice, transcriptionModel):
     global enhanced_conversation_active, enhanced_conversation_task, enhanced_speed, enhanced_voice, enhanced_model, enhanced_transcription_model, conversation_history
     reset_enhanced_audio_controls()
     
@@ -687,10 +702,6 @@ async def start_enhanced_conversation(character=None, speed=None, model=None, vo
     # Set transcription model if provided
     if transcriptionModel:
         enhanced_transcription_model = transcriptionModel
-    
-    # Check if already running
-    if enhanced_conversation_active:
-        return {"status": "already_running"}
     
     # Check if this is a story or game character
     is_story_character = current_character.startswith("story_") or current_character.startswith("game_")
@@ -786,29 +797,22 @@ async def start_enhanced_conversation(character=None, speed=None, model=None, vo
 async def stop_enhanced_conversation():
     """Stop the currently running enhanced conversation."""
     global enhanced_conversation_active, enhanced_conversation_task
-    
-    # Set the flag to stop the conversation loop
-    enhanced_conversation_active = False
-    request_enhanced_audio_stop()
-    
-    # Send a message to clients that conversation is stopping
-    try:
+
+    async with _conversation_lock:
+        enhanced_conversation_active = False
+        request_enhanced_audio_stop()
+        task = enhanced_conversation_task
+        if task and not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        enhanced_conversation_task = None
+
         await send_message_to_enhanced_clients({
-            "message": "Stopping conversation...",
-            "action": "conversation_stopped"
+            "message": "Conversation stopped.",
+            "action": "conversation_stopped",
         })
-    except Exception as e:
-        print(f"Error sending stop message: {e}")
+        return {"status": "stopped"}
 
-    if enhanced_conversation_task and not enhanced_conversation_task.done():
-        enhanced_conversation_task.cancel()
-        try:
-            await enhanced_conversation_task
-        except asyncio.CancelledError:
-            pass
-
-    enhanced_conversation_task = None
-    return {"status": "stopped"}
 
 async def pause_enhanced_audio_playback():
     request_enhanced_audio_pause()

@@ -350,20 +350,17 @@ async def start_enhanced_conversation_route(request: Request):
     voice = data.get("voice")
     transcription_model = data.get("transcriptionModel")
     
-    asyncio.create_task(start_enhanced_conversation(
+    return await start_enhanced_conversation(
         character=character,
         speed=speed,
         model=model,
         voice=voice,
-        transcriptionModel=transcription_model
-    ))
-    
-    return {"status": "started"}
+        transcriptionModel=transcription_model,
+    )
 
 @app.post("/stop_enhanced_conversation")
 async def stop_enhanced_conversation_route():
-    await stop_enhanced_conversation()
-    return {"status": "stopped"}
+    return await stop_enhanced_conversation()
 
 @app.post("/pause_enhanced_audio")
 async def pause_enhanced_audio_route():
