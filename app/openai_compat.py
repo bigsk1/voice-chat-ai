@@ -8,6 +8,8 @@ from typing import Any
 # behave as low-latency text models in this application.
 NON_REASONING_OPENAI_MODELS = frozenset(
     {
+        "gpt-6.1-terra",
+        "gpt-6-luna",
         "gpt-5.6-luna",
         "gpt-5.4-mini",
         "gpt-5.4-nano",

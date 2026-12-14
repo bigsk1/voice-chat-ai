@@ -5,7 +5,14 @@ from app.openai_compat import build_openai_chat_payload
 
 @pytest.mark.parametrize(
     "model",
-    ["gpt-5.6-luna", "gpt-5.4-mini", "gpt-5.4-nano", "gpt-5.2"],
+    [
+        "gpt-6.1-terra",
+        "gpt-6-luna",
+        "gpt-5.6-luna",
+        "gpt-5.4-mini",
+        "gpt-5.4-nano",
+        "gpt-5.2",
+    ],
 )
 def test_low_latency_models_disable_reasoning(model):
     payload = build_openai_chat_payload(

@@ -170,7 +170,7 @@ async def get_index(request: Request):
     model_provider = _dashboard_selected_provider(model_providers, configured_model_provider)
     tts_provider = _dashboard_selected_provider(tts_providers, configured_tts_provider)
     openai_tts_voice = os.getenv("OPENAI_TTS_VOICE", "alloy")
-    openai_model = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
+    openai_model = os.getenv("OPENAI_MODEL", "gpt-6-luna")
     xai_model = normalize_xai_model(os.getenv("XAI_MODEL"))
     anthropic_model = os.getenv("ANTHROPIC_MODEL", "claude-sonnet-4-6")
     ollama_model = os.getenv("OLLAMA_MODEL", "llama3.2")
