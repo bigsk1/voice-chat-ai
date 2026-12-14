@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="description" content="Voice Chat AI with OpenAI Enhanced features">
-    <meta name="keywords" content="AI, voice chat, OpenAI, GPT-4o, TTS, speech-to-text">
+    <meta name="keywords" content="AI, voice chat, OpenAI, GPT, TTS, speech-to-text">
     <meta name="author" content="bigsk1">
     <title>Voice Chat AI - OpenAI Enhanced</title>
     <link rel="stylesheet" href="{{ url_for('static', path='/css/styles.css') }}">
@@ -292,12 +292,9 @@
             <div class="setting-group">
                 <label for="modelSelect">Chat Model:</label>
                 <select id="modelSelect">
-                    <option value="gpt-5.6-luna">GPT-5.6 Luna</option>
-                    <option value="gpt-5.4-mini">GPT-5.4 mini</option>
-                    <option value="gpt-5.4-nano">GPT-5.4 nano</option>
-                    <option value="gpt-5-mini">GPT-5 mini</option>
-                    <option value="gpt-4o">GPT-4o</option>
-                    <option value="gpt-4o-mini">GPT-4o Mini</option>
+                    {% for model, label in openai_models.items() %}
+                    <option value="{{ model }}"{% if model == openai_model %} selected{% endif %}>{{ label }}</option>
+                    {% endfor %}
                 </select>
             </div>
             

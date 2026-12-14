@@ -3,17 +3,7 @@
 from collections.abc import Sequence
 from typing import Any
 
-
-# These picker models support reasoning_effort="none" and are intended to
-# behave as low-latency text models in this application.
-NON_REASONING_OPENAI_MODELS = frozenset(
-    {
-        "gpt-5.6-luna",
-        "gpt-5.4-mini",
-        "gpt-5.4-nano",
-        "gpt-5.2",
-    }
-)
+from .chat_models import OPENAI_CHAT_MODELS
 
 
 def build_openai_chat_payload(
@@ -31,7 +21,8 @@ def build_openai_chat_payload(
         "stream": stream,
     }
 
-    if model in NON_REASONING_OPENAI_MODELS:
+    # The built-in chat choices all support low-latency responses.
+    if model in OPENAI_CHAT_MODELS:
         payload["reasoning_effort"] = "none"
 
     return payload

@@ -6,7 +6,7 @@
 
 Story characters provide immersive, interactive narrative experiences that combine storytelling with gameplay elements. Each character guides you through a unique adventure where your choices matter, affecting the outcome of the story. These experiences are designed to be engaging, replayable, and responsive to your decisions.
 
-For the best experience, it's recommended to use **GPT-4o** or **Claude Sonnet 4.6** or a similarly capable model, as they can maintain context over longer conversations and better track the game state variables.
+Use a model such as **GPT-6.1 Terra** or **Claude Sonnet 4.6** to track story details over longer conversations.
 
 ## How Story Characters Work
 

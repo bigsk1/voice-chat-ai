@@ -23,6 +23,7 @@ from datetime import datetime
 import warnings
 from app.audio_playback import open_playback_audio
 from app.transcription import STT_SILENCE_DURATION, STT_SILENCE_THRESHOLD
+from app.chat_models import OPENAI_CHAT_URL, normalize_anthropic_model, normalize_openai_model
 from app.openai_compat import build_openai_chat_payload
 from app.speechify_compat import speechify_caller_headers
 from app.xai_compat import build_xai_chat_payload, normalize_xai_model, xai_chat_timeout
@@ -45,8 +46,8 @@ TTS_PROVIDER = os.getenv('TTS_PROVIDER', 'openai')
 OPENAI_TTS_URL = os.getenv('OPENAI_TTS_URL', 'https://api.openai.com/v1/audio/speech')
 OPENAI_TTS_VOICE = os.getenv('OPENAI_TTS_VOICE', 'alloy')
 OPENAI_API_KEY = os.getenv('OPENAI_API_KEY')
-OPENAI_MODEL = os.getenv('OPENAI_MODEL', 'gpt-4o-mini')
-OPENAI_BASE_URL = os.getenv('OPENAI_BASE_URL', 'https://api.openai.com/v1/chat/completions')
+OPENAI_MODEL = normalize_openai_model(os.getenv('OPENAI_MODEL'))
+OPENAI_BASE_URL = os.getenv('OPENAI_BASE_URL', OPENAI_CHAT_URL)
 OPENAI_TRANSCRIPTION_MODEL = os.getenv('OPENAI_TRANSCRIPTION_MODEL', 'gpt-4o-mini-transcribe')
 OPENAI_MODEL_TTS = os.getenv('OPENAI_MODEL_TTS', 'gpt-4o-mini-tts')
 XAI_API_KEY = os.getenv('XAI_API_KEY')
@@ -65,7 +66,7 @@ OLLAMA_MODEL = os.getenv('OLLAMA_MODEL', 'llama3.2')
 OLLAMA_BASE_URL = os.getenv('OLLAMA_BASE_URL', 'http://localhost:11434')
 OLLAMA_NUM_CTX = os.getenv('OLLAMA_NUM_CTX', '').strip()
 ANTHROPIC_API_KEY = os.getenv('ANTHROPIC_API_KEY')
-ANTHROPIC_MODEL = os.getenv('ANTHROPIC_MODEL', 'claude-sonnet-4-6')
+ANTHROPIC_MODEL = normalize_anthropic_model(os.getenv('ANTHROPIC_MODEL'))
 ELEVENLABS_API_KEY = os.getenv('ELEVENLABS_API_KEY')
 ELEVENLABS_TTS_VOICE = os.getenv('ELEVENLABS_TTS_VOICE')
 ELEVENLABS_TTS_MODEL = os.getenv('ELEVENLABS_TTS_MODEL', 'eleven_multilingual_v2')
@@ -1390,12 +1391,12 @@ def analyze_image_with_openai(encoded_image, question_prompt):
         ]
     }
     payload = build_openai_chat_payload(
-        model=OPENAI_MODEL,
+        model=normalize_openai_model(OPENAI_MODEL, hosted=True),
         messages=[message],
         max_completion_tokens=1000,
     )
     try:
-        response = requests.post("https://api.openai.com/v1/chat/completions", headers=headers, json=payload, timeout=30)
+        response = requests.post(OPENAI_CHAT_URL, headers=headers, json=payload, timeout=30)
         response.raise_for_status()
         print("Using OpenAI for image analysis")
         return response.json()

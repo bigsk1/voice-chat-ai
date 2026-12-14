@@ -6,7 +6,7 @@
 
 Game characters provide engaging, rule-based interactive experiences that transform your conversation into structured gameplay. Each character serves as a game master or host, guiding you through unique challenges, puzzles, or word games with clear objectives and feedback.
 
-For the best experience, it's recommended to use **GPT-4o** or similar advanced models, as they can better track game states, remember complex rules, and maintain consistency throughout gameplay.
+Use a model such as **GPT-6.1 Terra** or **Claude Sonnet 4.6** to track game state and remember complex rules throughout a session.
 
 ## How Game Characters Work
 
@@ -257,7 +257,7 @@ When using game characters:
 - For word games, use common English words unless otherwise specified.
 - In deduction games like Werewolf, take notes on clues and behaviors.
 - For puzzle games like Escape Master, be thorough in your exploration and examination.
-- For best results, use GPT-4o or another advanced model with strong reasoning capabilities.
+- For best results, use a model that can follow the game rules over long conversations.
 - Be patient with complex games - some require multiple turns to fully understand.
 
 ---

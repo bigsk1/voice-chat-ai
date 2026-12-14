@@ -12,6 +12,12 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, Response
 from starlette.background import BackgroundTask
 from .speechify_compat import speechify_caller_headers
+from .chat_models import (
+    OPENAI_CHAT_MODELS,
+    OPENAI_CHAT_URL,
+    normalize_anthropic_model,
+    normalize_openai_model,
+)
 from .shared import clients, set_current_character, conversation_history, add_client, remove_client
 from .app_logic import start_conversation, stop_conversation, pause_audio_playback, resume_audio_playback, set_env_variable, save_conversation_history, characters_folder, set_transcription_model, fetch_ollama_models, load_character_prompt, save_character_specific_history
 from .enhanced_logic import start_enhanced_conversation, stop_enhanced_conversation, pause_enhanced_audio_playback, resume_enhanced_audio_playback
@@ -87,7 +93,7 @@ def _dashboard_model_providers() -> list[tuple[str, str]]:
     providers = []
     openai_url = os.getenv("OPENAI_BASE_URL", "").strip().rstrip("/")
     if _dashboard_api_key_configured("OPENAI_API_KEY") or (
-        openai_url and openai_url != "https://api.openai.com/v1/chat/completions"
+        openai_url and openai_url != OPENAI_CHAT_URL
     ):
         providers.append(("openai", "OpenAI"))
     if any(os.getenv(name) for name in ("OLLAMA_BASE_URL", "OLLAMA_MODEL")) or (
@@ -170,9 +176,9 @@ async def get_index(request: Request):
     model_provider = _dashboard_selected_provider(model_providers, configured_model_provider)
     tts_provider = _dashboard_selected_provider(tts_providers, configured_tts_provider)
     openai_tts_voice = os.getenv("OPENAI_TTS_VOICE", "alloy")
-    openai_model = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
+    openai_model = normalize_openai_model(os.getenv("OPENAI_MODEL"))
     xai_model = normalize_xai_model(os.getenv("XAI_MODEL"))
-    anthropic_model = os.getenv("ANTHROPIC_MODEL", "claude-sonnet-4-6")
+    anthropic_model = normalize_anthropic_model(os.getenv("ANTHROPIC_MODEL"))
     ollama_model = os.getenv("OLLAMA_MODEL", "llama3.2")
     voice_speed = os.getenv("VOICE_SPEED", "1.0")
     elevenlabs_voice = os.getenv("ELEVENLABS_TTS_VOICE")
@@ -194,6 +200,7 @@ async def get_index(request: Request):
         "tts_providers": tts_providers,
         "openai_tts_voice": openai_tts_voice,
         "openai_model": openai_model,
+        "openai_models": OPENAI_CHAT_MODELS,
         "xai_model": xai_model,
         "anthropic_model": anthropic_model,
         "ollama_model": ollama_model,
@@ -266,7 +273,13 @@ async def get_elevenlabs_voices():
 
 @app.get("/enhanced", response_class=HTMLResponse)
 async def get_enhanced(request: Request):
-    return templates.TemplateResponse(request, "enhanced.html", {"request": request})
+    from .enhanced_logic import enhanced_model
+
+    return templates.TemplateResponse(request, "enhanced.html", {
+        "request": request,
+        "openai_models": OPENAI_CHAT_MODELS,
+        "openai_model": enhanced_model,
+    })
 
 @app.get("/enhanced_defaults")
 async def get_enhanced_defaults():

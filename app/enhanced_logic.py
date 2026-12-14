@@ -27,6 +27,12 @@ from .story_time import (
     history_for_model,
 )
 from .transcription import transcribe_audio
+from .chat_models import (
+    DEFAULT_OPENAI_MODEL,
+    OPENAI_CHAT_MODELS,
+    OPENAI_CHAT_URL,
+    normalize_openai_model,
+)
 from .openai_compat import build_openai_chat_payload
 
 router = APIRouter()
@@ -36,7 +42,10 @@ enhanced_conversation_active = False
 enhanced_conversation_task = None
 enhanced_speed = os.getenv('VOICE_SPEED', '1.0')
 enhanced_voice = os.getenv("OPENAI_TTS_VOICE", "coral")
-enhanced_model = os.getenv("OPENAI_MODEL", "gpt-4o")
+enhanced_model = normalize_openai_model(os.getenv("OPENAI_MODEL"), hosted=True)
+# Enhanced always talks to OpenAI, even when the dashboard uses a local model.
+if enhanced_model not in OPENAI_CHAT_MODELS:
+    enhanced_model = DEFAULT_OPENAI_MODEL
 enhanced_tts_model = os.getenv("OPENAI_MODEL_TTS", "gpt-4o-mini-tts")
 enhanced_transcription_model = os.getenv("OPENAI_TRANSCRIPTION_MODEL", "gpt-4o-mini-transcribe")
 enhanced_audio_stop_requested = False
@@ -762,7 +771,7 @@ async def enhanced_chat_completion(prompt, system_message, mood_prompt, conversa
         messages.append({"role": "user", "content": prompt})
         
         # Set up the API request
-        url = "https://api.openai.com/v1/chat/completions"
+        url = OPENAI_CHAT_URL
         headers = {
             "Authorization": f"Bearer {openai_api_key}",
             "Content-Type": "application/json"
@@ -890,7 +899,7 @@ async def start_enhanced_conversation(character=None, speed=None, model=None, vo
         
     # Set model if provided
     if model:
-        enhanced_model = model
+        enhanced_model = normalize_openai_model(model, hosted=True)
         
     # Set voice if provided
     if voice:
