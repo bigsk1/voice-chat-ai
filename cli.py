@@ -1685,7 +1685,9 @@ def user_chatbot_conversation():
                     conversation_history,
                     response_now,
                 )
-            chatbot_response = chatgpt_streamed(user_input, base_system_message, mood_prompt, conversation_history)
+            chatbot_response = chatgpt_streamed(
+                user_input, base_system_message, mood_prompt, conversation_history[:-1]
+            )
             display_response = strip_xai_speech_tags(chatbot_response)
             if is_story_character:
                 display_response = enforce_story_response_headers(

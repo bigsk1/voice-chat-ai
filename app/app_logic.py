@@ -134,7 +134,10 @@ async def process_text(user_input):
             response_now,
         )
 
-    chatbot_response = chatgpt_streamed(user_input, base_system_message, mood_prompt, conversation_history)
+    # The current turn is already saved. The request builder adds it separately.
+    chatbot_response = chatgpt_streamed(
+        user_input, base_system_message, mood_prompt, conversation_history[:-1]
+    )
     display_response = strip_xai_speech_tags(chatbot_response)
     if is_story_character:
         display_response = enforce_story_response_headers(
@@ -316,7 +319,8 @@ async def conversation_loop():
             await asyncio.sleep(0.1)
             continue
             
-        conversation_history.append(add_message_timestamp({"role": "user", "content": user_input}))
+        current_turn = add_message_timestamp({"role": "user", "content": user_input})
+        conversation_history.append(current_turn)
         
         # Get current character to check if it's a story/game character
         current_character = get_character()
@@ -339,6 +343,14 @@ async def conversation_loop():
             print("Quitting the conversation...")
             await stop_conversation()
             break
+
+        # A clear or character switch during the WebSocket send can invalidate this turn.
+        if (
+            not conversation_history
+            or conversation_history[-1] is not current_turn
+            or get_character() != current_character
+        ):
+            continue
 
         # Check for screenshot phrases - match only if the full phrase exists in input
         if any(phrase in user_input.lower() for phrase in screenshot_phrases):
