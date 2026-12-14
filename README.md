@@ -442,6 +442,8 @@ docker run -d --gpus all -e "PULSE_SERVER=/mnt/wslg/PulseServer" -v \\wsl$\Ubunt
 
  Rename the .env.sample to `.env` in the root directory of the project and configure it with the necessary environment variables: - The app is controlled on startup based on the variables you add. In the UI many settings can be changed on the fly. If you are not using certain providers just leave the default's as is and don't select it in the UI.
 
+When upgrading, set `OPENAI_MODEL=gpt-6.1-terra` if you used GPT-5 mini and `ANTHROPIC_MODEL=claude-sonnet-4-6` if you used Sonnet 4.5. The app also maps these older settings automatically on the hosted APIs. GPT-4o and GPT-4o mini chat settings now use `gpt-6-luna`, which is also the default when `OPENAI_MODEL` is unset. Custom chat endpoints keep their configured model names.
+
 ### Audio Commands
 
 - You have 3 secs to talk, if there is silence then it's the AI's turn to talk
@@ -724,7 +726,7 @@ ElevenLabs Character Usage: 33796 / 100027
 
 Using device: cuda
 Model provider: openai
-Model: gpt-4o
+Model: gpt-6.1-terra
 Character: Nerd
 Text-to-Speech provider: elevenlabs
 To stop chatting say Quit or Exit. Say, what's on my screen, to have AI view screen. One moment please loading...

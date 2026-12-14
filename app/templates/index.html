@@ -200,12 +200,9 @@
         </div>
 
         <template id="model-options-openai" data-initial="{{ openai_model or '' }}">
-            <option value="gpt-6.1-terra">GPT-6.1 Terra</option>
-            <option value="gpt-6-luna">GPT-6 Luna</option>
-            <option value="gpt-5.6-luna">GPT-5.6 Luna</option>
-            <option value="gpt-5.4-mini">GPT-5.4 mini</option>
-            <option value="gpt-5.4-nano">GPT-5.4 nano</option>
-            <option value="gpt-5.2">GPT-5.2</option>
+            {% for model, label in openai_models.items() %}
+            <option value="{{ model }}">{{ label }}</option>
+            {% endfor %}
         </template>
         <template id="model-options-ollama" data-initial="{{ ollama_model or '' }}"></template>
         <template id="model-options-xai" data-initial="{{ xai_model or '' }}">

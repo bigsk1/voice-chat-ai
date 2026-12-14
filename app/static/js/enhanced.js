@@ -593,11 +593,6 @@ document.addEventListener("DOMContentLoaded", function() {
                         voiceSelect.value = data.voice;
                     }
                     
-                    // Set default model
-                    if (data.model && modelSelect.querySelector(`option[value="${data.model}"]`)) {
-                        modelSelect.value = data.model;
-                    }
-                    
                     // Set default TTS model
                     if (data.tts_model && ttsModelSelect.querySelector(`option[value="${data.tts_model}"]`)) {
                         ttsModelSelect.value = data.tts_model;
