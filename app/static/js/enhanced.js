@@ -15,18 +15,22 @@ document.addEventListener("DOMContentLoaded", function() {
     const characterSelect = document.getElementById('characterSelect');
     const voiceSelect = document.getElementById('voiceSelect');
     const modelSelect = document.getElementById('modelSelect');
-    const ttsModelSelect = document.getElementById('ttsModelSelect');
     const transcriptionModelSelect = document.getElementById('transcriptionModelSelect');
     const liveContextToggle = document.getElementById('liveContextToggle');
     const liveContextBody = document.getElementById('liveContextBody');
     const liveContextContent = document.getElementById('liveContextContent');
     const liveContextState = document.getElementById('liveContextState');
 
-    // Default speed value (since we removed the speedSelect dropdown)
-    const defaultSpeed = "1.0";
-
     let isRecording = false;
     let hasStarted = false;
+    let transitionPending = false;
+    let sessionReady = false;
+    // These selections stay local until Start. Reconnecting while idle must
+    // preserve edits, even if the initial connection was slow.
+    const pendingSettings = new Set();
+    for (const select of [voiceSelect, modelSelect, transcriptionModelSelect]) {
+        select.addEventListener('change', () => pendingSettings.add(select));
+    }
     let listeningIndicator = null;
     
     // For message queue management (like the main page)
@@ -34,6 +38,41 @@ document.addEventListener("DOMContentLoaded", function() {
     let isAISpeaking = false;
     let isAudioPaused = false;
     
+    function updateConversationButtons() {
+        const busy = transitionPending || !sessionReady || websocket?.readyState !== WebSocket.OPEN;
+        startBtn.disabled = busy || hasStarted;
+        stopBtn.disabled = busy || !hasStarted;
+    }
+
+    function restoreSession(state) {
+        sessionReady = true;
+        hasStarted = state.active;
+        isAISpeaking = state.playing;
+        updateConversationButtons();
+        if (isAISpeaking) {
+            showVoiceWaveAnimation();
+            setPauseAudioState(state.paused);
+        } else {
+            hideVoiceWaveAnimation();
+            resetPauseAudioButton(true);
+            processQueuedMessages();
+        }
+
+        if (state.active) pendingSettings.clear();
+        const settings = state.settings;
+        for (const [select, value] of [
+            [characterSelect, settings.character],
+            [voiceSelect, settings.voice],
+            [modelSelect, settings.model],
+            [transcriptionModelSelect, settings.transcription_model],
+        ]) {
+            if (pendingSettings.has(select)) continue;
+            if (Array.from(select.options).some(option => option.value === value)) {
+                select.value = value;
+            }
+        }
+    }
+
     function connectWebSocket() {
         // Close existing connection if any
         if (websocket && websocket.readyState !== WebSocket.CLOSED) {
@@ -45,8 +84,6 @@ document.addEventListener("DOMContentLoaded", function() {
         
         websocket.onopen = function(event) {
             console.log("WebSocket connection established");
-            startBtn.disabled = false;
-            resetPauseAudioButton(true);
             reconnectAttempts = 0; // Reset reconnect counter on successful connection
             displayMessage("Connected to server", "system-message");
         };
@@ -117,8 +154,7 @@ document.addEventListener("DOMContentLoaded", function() {
                 setPauseAudioState(false);
             } else if (data.action === "conversation_stopped") {
                 hasStarted = false;
-                stopBtn.disabled = true;
-                startBtn.disabled = false;
+                updateConversationButtons();
                 resetPauseAudioButton(true);
                 micIcon.classList.remove('mic-on', 'mic-waiting', 'pulse-animation');
                 micIcon.classList.add('mic-off');
@@ -149,8 +185,8 @@ document.addEventListener("DOMContentLoaded", function() {
                 hideVoiceWaveAnimation();
                 isAISpeaking = false;
                 processQueuedMessages(); // Process any remaining messages
-            } else if (data.action === "connected") {
-                console.log("WebSocket connection confirmed by server");
+            } else if (data.action === "connected" || data.action === "enhanced_state") {
+                restoreSession(data);
             } else if (data.message) {
                 if (data.message.startsWith("You:")) {
                     // User messages are displayed immediately
@@ -173,8 +209,8 @@ document.addEventListener("DOMContentLoaded", function() {
         
         websocket.onclose = function(event) {
             console.log("WebSocket connection closed", event);
-            startBtn.disabled = true;
-            stopBtn.disabled = true;
+            sessionReady = false;
+            updateConversationButtons();
             resetPauseAudioButton(true);
             
             // Reset mic icon on disconnect
@@ -384,11 +420,9 @@ document.addEventListener("DOMContentLoaded", function() {
             return;
         }
         
-        // Disable start button and enable stop button
-        startBtn.disabled = true;
-        stopBtn.disabled = false;
+        transitionPending = true;
+        updateConversationButtons();
         resetPauseAudioButton(true);
-        hasStarted = true;
         
         // Clear any previous state
         micIcon.classList.remove('mic-on', 'mic-waiting', 'pulse-animation');
@@ -399,9 +433,7 @@ document.addEventListener("DOMContentLoaded", function() {
         const settings = {
             character: characterSelect.value,
             voice: voiceSelect.value,
-            speed: defaultSpeed,
             model: modelSelect.value,
-            ttsModel: ttsModelSelect.value,
             transcriptionModel: transcriptionModelSelect.value
         };
         
@@ -416,17 +448,22 @@ document.addEventListener("DOMContentLoaded", function() {
             },
             body: JSON.stringify(settings)
         })
-        .then(response => response.json())
+        .then(response => {
+            if (!response.ok) throw new Error(`Start failed (HTTP ${response.status})`);
+            return response.json();
+        })
         .then(data => {
-            console.log("Start conversation response:", data);
+            if (data.status === "already_running") {
+                displayMessage("A conversation is already running. Stop it before starting with new settings.", "system-message");
+            }
         })
         .catch(error => {
             console.error("Error starting conversation:", error);
             displayMessage("Error starting conversation. The server may be unresponsive.", "error-message");
-            // Reset buttons on error
-            startBtn.disabled = false;
-            stopBtn.disabled = true;
-            hasStarted = false;
+        })
+        .finally(() => {
+            transitionPending = false;
+            updateConversationButtons();
         });
     });
 
@@ -448,30 +485,24 @@ document.addEventListener("DOMContentLoaded", function() {
     });
     
     stopBtn.addEventListener('click', function() {
-        // Disable stop button and enable start button
-        stopBtn.disabled = true;
-        startBtn.disabled = false;
+        transitionPending = true;
+        updateConversationButtons();
         resetPauseAudioButton(true);
-        
-        console.log("Stopping enhanced conversation");
-        
-        // Send the stop command
-        fetch('/stop_enhanced_conversation', {
-            method: 'POST'
-        })
-        .then(response => response.json())
-        .then(data => {
-            console.log("Stop conversation response:", data);
-            hasStarted = false;
+
+        fetch('/stop_enhanced_conversation', { method: 'POST' })
+        .then(response => {
+            if (!response.ok) throw new Error(`Stop failed (HTTP ${response.status})`);
         })
         .catch(error => {
             console.error("Error stopping conversation:", error);
             displayMessage("Error stopping conversation. The server may be unresponsive.", "error-message");
-            // Still enable start button even if error
-            startBtn.disabled = false;
+        })
+        .finally(() => {
+            transitionPending = false;
+            updateConversationButtons();
         });
     });
-    
+
     clearBtn.addEventListener('click', function() {
         // Clear the conversation by emptying the messages div 
         // (don't remove the div itself)
@@ -555,7 +586,7 @@ document.addEventListener("DOMContentLoaded", function() {
     
     // Fetch available characters
     function fetchCharacters() {
-        fetch('/characters')
+        return fetch('/characters')
             .then(response => response.json())
             .then(data => {
                 characterSelect.innerHTML = '';
@@ -573,39 +604,6 @@ document.addEventListener("DOMContentLoaded", function() {
             .catch(error => {
                 console.error('Error fetching characters:', error);
                 displayMessage("Failed to load characters", "error-message");
-            });
-    }
-    
-    // Fetch default settings from server
-    function fetchDefaultSettings() {
-        fetch('/enhanced_defaults')
-            .then(response => response.json())
-            .then(data => {
-                // Wait a moment to ensure the character dropdown is populated
-                setTimeout(() => {
-                    // Set default character
-                    if (data.character && characterSelect.querySelector(`option[value="${data.character}"]`)) {
-                        characterSelect.value = data.character;
-                    }
-                    
-                    // Set default voice
-                    if (data.voice && voiceSelect.querySelector(`option[value="${data.voice}"]`)) {
-                        voiceSelect.value = data.voice;
-                    }
-                    
-                    // Set default TTS model
-                    if (data.tts_model && ttsModelSelect.querySelector(`option[value="${data.tts_model}"]`)) {
-                        ttsModelSelect.value = data.tts_model;
-                    }
-                    
-                    // Set default transcription model
-                    if (data.transcription_model && transcriptionModelSelect.querySelector(`option[value="${data.transcription_model}"]`)) {
-                        transcriptionModelSelect.value = data.transcription_model;
-                    }
-                }, 300); // Small delay to ensure dropdowns are populated
-            })
-            .catch(error => {
-                console.error('Error fetching default settings:', error);
             });
     }
     
@@ -717,10 +715,9 @@ document.addEventListener("DOMContentLoaded", function() {
     // Initialize
     loadThemePreference();
     setDarkModeDefault();
-    fetchCharacters();
-    fetchDefaultSettings();
-    connectWebSocket();
+    // The WebSocket supplies the active settings once the options exist.
+    fetchCharacters().then(connectWebSocket);
     startHeartbeat();
-    stopBtn.disabled = true;
+    updateConversationButtons();
     resetPauseAudioButton(true);
 });

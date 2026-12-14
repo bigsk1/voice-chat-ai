@@ -215,15 +215,9 @@
         </template>
 
         <template id="voice-options-openai" data-initial="{{ openai_tts_voice or '' }}">
-            <option value="alloy">Alloy - female</option>
-            <option value="echo">Echo - male</option>
-            <option value="fable">Fable - male</option>
-            <option value="onyx">Onyx - male</option>
-            <option value="nova">Nova - female</option>
-            <option value="shimmer">Shimmer - female</option>
-            <option value="sage">Sage - female</option>
-            <option value="coral">Coral - female</option>
-            <option value="ash">Ash - male</option>
+            {% for voice in openai_tts_voices %}
+            <option value="{{ voice }}">{{ voice|capitalize }}</option>
+            {% endfor %}
         </template>
         <template id="voice-options-elevenlabs" data-initial="{{ elevenlabs_voice or '' }}"></template>
         <template id="voice-options-kokoro" data-initial="{{ kokoro_voice or '' }}"></template>

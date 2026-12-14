@@ -1,10 +1,12 @@
 import os
 import asyncio
 import json
+import re
 import time
 from datetime import datetime
+from pathlib import Path
 from fastapi import APIRouter
-from .shared import clients, conversation_history, is_client_active, set_client_inactive
+from .shared import clients, conversation_history, get_current_character, is_client_active, set_client_inactive
 from .app_logic import (
     save_conversation_history,
     open_file,
@@ -34,22 +36,32 @@ from .chat_models import (
     normalize_openai_model,
 )
 from .openai_compat import build_openai_chat_payload
+from .openai_tts import (
+    DEFAULT_TTS_MODEL,
+    SpeechError,
+    normalize_hosted_speed,
+    normalize_hosted_voice,
+    synthesize_speech,
+)
 
 router = APIRouter()
 
-# Enhanced-specific variables
+# Serialize transitions so an old task cannot reset the next conversation.
+_conversation_lock = asyncio.Lock()
 enhanced_conversation_active = False
 enhanced_conversation_task = None
-enhanced_speed = os.getenv('VOICE_SPEED', '1.0')
-enhanced_voice = os.getenv("OPENAI_TTS_VOICE", "coral")
+enhanced_speed = normalize_hosted_speed(os.getenv("VOICE_SPEED"))
+enhanced_voice = normalize_hosted_voice(os.getenv("OPENAI_TTS_VOICE"))
 enhanced_model = normalize_openai_model(os.getenv("OPENAI_MODEL"), hosted=True)
 # Enhanced always talks to OpenAI, even when the dashboard uses a local model.
 if enhanced_model not in OPENAI_CHAT_MODELS:
     enhanced_model = DEFAULT_OPENAI_MODEL
-enhanced_tts_model = os.getenv("OPENAI_MODEL_TTS", "gpt-4o-mini-tts")
+enhanced_tts_model = DEFAULT_TTS_MODEL
+ENHANCED_AUDIO_PATH = Path(__file__).resolve().parents[1] / "outputs" / "output_enhanced.wav"
 enhanced_transcription_model = os.getenv("OPENAI_TRANSCRIPTION_MODEL", "gpt-4o-mini-transcribe")
 enhanced_audio_stop_requested = False
 enhanced_audio_pause_requested = False
+enhanced_audio_playing = False
 
 # Debug flags to control verbose output
 DEBUG_AUDIO_LEVELS = False  # Set to True to see audio level output in the console
@@ -57,6 +69,27 @@ DEBUG = os.getenv("DEBUG", "false").lower() == "true"  # Control detailed debug 
 
 # Quit phrases that will stop the conversation when detected
 QUIT_PHRASES = ["quit", "exit"]
+
+def enhanced_settings():
+    return {
+        "character": get_current_character(),
+        "voice": normalize_hosted_voice(enhanced_voice),
+        "model": enhanced_model,
+        "tts_model": DEFAULT_TTS_MODEL,
+        "transcription_model": enhanced_transcription_model,
+    }
+
+
+def enhanced_session_state():
+    """Restore an existing conversation without starting another speech request."""
+    playing = enhanced_conversation_active and enhanced_audio_playing
+    return {
+        "active": enhanced_conversation_active,
+        "playing": playing,
+        "paused": playing and enhanced_audio_pause_requested,
+        "settings": enhanced_settings(),
+    }
+
 
 def request_enhanced_audio_stop():
     global enhanced_audio_stop_requested, enhanced_audio_pause_requested
@@ -125,7 +158,10 @@ async def send_message_to_enhanced_clients(message):
     client_count = 0
     active_count = 0
     
-    for client in clients:
+    enhanced_only = isinstance(message, dict) and message.get("action") == "enhanced_state"
+    for client in tuple(clients):
+        if enhanced_only and not client.scope["path"].endswith("/ws_enhanced"):
+            continue
         client_count += 1
         if not is_client_active(client):
             continue
@@ -170,342 +206,120 @@ async def record_enhanced_audio_and_transcribe():
         should_stop_callback=lambda: not enhanced_conversation_active
     )
 
-async def enhanced_text_to_speech(text, detected_mood=None):
-    """Convert text to speech using the enhanced TTS model with emotional voice instructions."""
+# Character files also contain chat rules and word-choice instructions.
+# Only delivery settings belong in a request to read an already-written reply.
+_VOICE_CATEGORIES = {
+    "Voice": ("Voice Quality", "Voice Type", "Voice Style"),
+    "Pacing": ("Pace", "Speed", "Tempo"),
+    "Pronunciation": ("Articulation",),
+    "Delivery": ("Speaking Style",),
+    "Tone": ("Tone Quality", "Mood Tone"),
+    "Inflection": ("Pitch Pattern",),
+    "Emphasis": ("Stress", "Focus"),
+    "Pauses": ("Breaks", "Timing"),
+    "Emotion": ("Emotional Tone", "Feeling"),
+}
+_VOICE_FIELDS = {
+    label: category
+    for category, aliases in _VOICE_CATEGORIES.items()
+    for label in (category, *aliases)
+}
+
+# A label can follow a closing quote or appear mid-sentence.
+_MOOD_LABEL = re.compile(r"(?<!\w)(" + "|".join(map(re.escape, _VOICE_FIELDS)) + r"):")
+# A separate chat sentence or non-vocal field can follow the last direction.
+# Keep continuations such as "ALMOST ADEQUATE! followed immediately by ...".
+_MOOD_END = re.compile(
+    r"\n|(?<=\.)\s+|(?<=[!?])\s+(?=[A-Z])"  # New line or sentence
+    r"|(?<!\S)[A-Z]\w*(?: [A-Z]\w*)*:"  # Other labels, including Word Choice
+)
+
+
+def _mood_directions(mood):
+    parts = _MOOD_LABEL.split(mood)
+    for label, section in zip(parts[1::2], parts[2::2]):
+        value = _MOOD_END.split(section, maxsplit=1)[0].strip()
+        if value:
+            yield _VOICE_FIELDS[label], value
+
+
+def _voice_instructions(character, detected_mood):
+    """Keep vocal directions separate from the character's conversational prompt."""
+    if not character:
+        return ""
+    directory = Path(characters_folder) / character
+    delivery = {}
     try:
-        # Import required libraries
-        import json
-        import aiohttp
-        import os
-        import asyncio
-        
-        # Import get_current_character at the top to avoid shadowing
-        from .shared import get_current_character as get_character
-        
-        # Use a persistent file in the outputs directory instead of a temporary file
-        outputs_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "outputs")
-        os.makedirs(outputs_dir, exist_ok=True)  # Ensure the outputs directory exists
-        
-        # Create a persistent file path for enhanced audio
-        enhanced_audio_filename = os.path.join(outputs_dir, "output_enhanced.wav")
-        
-        # Get OpenAI API key
-        openai_api_key = os.getenv("OPENAI_API_KEY")
-        if not openai_api_key:
-            print("API key missing. Please set OPENAI_API_KEY in your environment.")
-            return
-        
-        # Prepare parameters for the enhanced TTS
-        voice = enhanced_voice
-        speed = float(enhanced_speed)
-        model = enhanced_tts_model
-        
-        # Get current character and load its prompt
-        character_name = get_character()
-        character_prompt_file = os.path.join(characters_folder, character_name, f"{character_name}.txt")
-        
-        # Extract voice instructions from the character prompt file
-        base_voice_instructions = {}
+        prompt = (directory / f"{character}.txt").read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        prompt = ""
+    for line in prompt.partition("VOICE INSTRUCTIONS:")[2].splitlines():
+        line = line.strip().lstrip("-• ").strip()
+        if not line:
+            continue
+        label, _, value = line.partition(":")
+        if label in ("Word Choice", "Vocabulary", "Language"):
+            continue
+        if label not in _VOICE_FIELDS:
+            break
+        if value.strip():
+            delivery[_VOICE_FIELDS[label]] = value.strip()
+
+    # Mood files put chat directions and vocal directions in the same string.
+    if detected_mood:
         try:
-            if os.path.exists(character_prompt_file):
-                with open(character_prompt_file, 'r', encoding='utf-8') as f:
-                    character_content = f.read()
-                    
-                    # Debug - print the content being parsed
-                    if DEBUG:
-                        print("\nParsing character file:")
-                        print(f"File: {character_prompt_file}")
-                        print(f"Content length: {len(character_content)} chars")
-                    
-                    # Look for VOICE INSTRUCTIONS section
-                    if "VOICE INSTRUCTIONS:" in character_content:
-                        voice_section = character_content.split("VOICE INSTRUCTIONS:")[1].strip()
-                        if DEBUG:
-                            print("\nFound VOICE INSTRUCTIONS section:")
-                            print("-------------------")
-                            print(voice_section[:200] + "..." if len(voice_section) > 200 else voice_section)
-                            print("-------------------\n")
-                            
-                        # Extract up to the next major section (usually marked by ALL CAPS)
-                        next_section = None
-                        for line in voice_section.split('\n\n'):
-                            if line and line == line.upper() and len(line) > 10:
-                                next_section = line
-                                if DEBUG:
-                                    print(f"Found next section marker: {next_section}")
-                                break
-                                
-                        if next_section:
-                            voice_section = voice_section.split(next_section)[0].strip()
-                            
-                        # Parse the structured instructions
-                        current_key = None
-                        unrecognized_instructions = []
-                        
-                        for line in voice_section.split('\n'):
-                            line = line.strip()
-                            if not line:
-                                continue
-                                
-                            # Remove leading hyphen if present
-                            if line.startswith('- '):
-                                line = line[2:]
-                                
-                            # Map "Voice Quality" to "Voice"
-                            if line.startswith("Voice Quality:"):
-                                line = "Voice:" + line.split(":", 1)[1]
-                                
-                            if ":" in line:
-                                # Extract the key (category) before the colon
-                                potential_key = line.split(":")[0].strip()
-                                # Map common variations to standard categories
-                                category_mapping = {
-                                    "Voice Quality": "Voice",
-                                    "Voice": "Voice",
-                                    "Voice Type": "Voice",
-                                    "Voice Style": "Voice",
-                                    "Pacing": "Pacing",
-                                    "Speed": "Pacing",
-                                    "Tempo": "Pacing",
-                                    "Pronunciation": "Pronunciation",
-                                    "Articulation": "Pronunciation",
-                                    "Delivery": "Delivery",
-                                    "Speaking Style": "Delivery",
-                                    "Tone": "Tone",
-                                    "Tone Quality": "Tone",
-                                    "Mood Tone": "Tone",
-                                    "Inflection": "Inflection",
-                                    "Pitch Pattern": "Inflection",
-                                    "Word Choice": "Word Choice",
-                                    "Vocabulary": "Word Choice",
-                                    "Language": "Word Choice",
-                                    "Emphasis": "Emphasis",
-                                    "Stress": "Emphasis",
-                                    "Focus": "Emphasis",
-                                    "Pauses": "Pauses",
-                                    "Breaks": "Pauses",
-                                    "Timing": "Pauses",
-                                    "Emotion": "Emotion",
-                                    "Emotional Tone": "Emotion",
-                                    "Feeling": "Emotion"
-                                }
-                                
-                                if potential_key in category_mapping:
-                                    current_key = category_mapping[potential_key]
-                                    base_voice_instructions[current_key] = line.split(":", 1)[1].strip()
-                                    if DEBUG:
-                                        print(f"Found base instruction - {current_key}: {base_voice_instructions[current_key][:50]}...")
-                                else:
-                                    # Store unrecognized instruction
-                                    instruction_content = line.split(":", 1)[1].strip()
-                                    if instruction_content:  # Only add if there's actual content
-                                        unrecognized_instructions.append(f"{potential_key}: {instruction_content}")
-                                        if DEBUG:
-                                            print(f"Found unrecognized instruction - {potential_key}: {instruction_content[:50]}...")
-                            elif current_key:
-                                # Continuation of previous key
-                                base_voice_instructions[current_key] += " " + line
-                                if DEBUG:
-                                    print(f"Added continuation to {current_key}")
-                    else:
-                        if DEBUG:
-                            print("No VOICE INSTRUCTIONS section found in character file")
-        except Exception as e:
-            print(f"Error parsing voice instructions: {e}")
-            if DEBUG:
-                print(f"Character content that failed to parse:")
-                print(character_content[:200] + "..." if len(character_content) > 200 else character_content)
-        
-        # Get character-specific mood prompt from the character's prompts.json
-        mood_voice_instructions = {}
-        try:
-            if detected_mood:
-                character_prompts_path = os.path.join(characters_folder, character_name, 'prompts.json')
-                if os.path.exists(character_prompts_path):
-                    with open(character_prompts_path, 'r', encoding='utf-8') as f:
-                        mood_prompts = json.load(f)
-                        mood_prompt = mood_prompts.get(detected_mood, "")
-                        
-                        if DEBUG:
-                            print(f"\nParsing mood prompt for {detected_mood}:")
-                            print("-------------------")
-                            print(mood_prompt[:200] + "..." if len(mood_prompt) > 200 else mood_prompt)
-                            print("-------------------\n")
-                        
-                        # First, split by periods that are followed by a voice instruction category
-                        instruction_parts = []
-                        current_part = ""
-                        
-                        # Split the mood prompt into parts while preserving the structure
-                        for char in mood_prompt:
-                            current_part += char
-                            if char == '.' and len(current_part) > 2:
-                                # Look ahead for voice instruction categories
-                                next_words = mood_prompt[len(current_part):].strip()
-                                if any(next_words.startswith(category + ":") for category in [
-                                    "Voice", "Pacing", "Pronunciation", "Delivery",
-                                    "Tone", "Inflection", "Word Choice", "Emphasis",
-                                    "Pauses", "Emotion"
-                                ]):
-                                    if DEBUG:
-                                        print(f"Found instruction part: {current_part.strip()}")
-                                    instruction_parts.append(current_part.strip())
-                                    current_part = ""
-                        
-                        # Add the last part if there is one
-                        if current_part.strip():
-                            if DEBUG:
-                                print(f"Adding final part: {current_part.strip()}")
-                            instruction_parts.append(current_part.strip())
-                        
-                        # Now parse each instruction part
-                        for part in instruction_parts:
-                            for category in [
-                                "Voice", "Pacing", "Pronunciation", "Delivery",
-                                "Tone", "Inflection", "Word Choice", "Emphasis",
-                                "Pauses", "Emotion"
-                            ]:
-                                if f"{category}:" in part:
-                                    value = part.split(f"{category}:")[1].strip()
-                                    # Remove any trailing periods or other categories
-                                    value = value.split(".")[0].strip()
-                                    mood_voice_instructions[category] = value
-                                    if DEBUG:
-                                        print(f"Found mood instruction - {category}: {value[:50]}...")
-                else:
-                    if DEBUG:
-                        print(f"No prompts.json found at {character_prompts_path}")
-        except Exception as e:
-            print(f"Error parsing mood instructions: {e}")
-            if DEBUG:
-                print(f"Mood prompt that failed to parse: {mood_prompt}")
-        
-        # Build the final structured voice instructions for the TTS model
-        structured_instructions = []
-        
-        # Add character identity
-        character_display_name = character_name.replace('_', ' ')
-        structured_instructions.append(f"Character: {character_display_name}")
-        
-        if DEBUG:
-            print("\nCompiling final voice instructions:")
-            print(f"Base instructions found: {list(base_voice_instructions.keys())}")
-            print(f"Mood instructions found: {list(mood_voice_instructions.keys())}")
-        
-        # Define all possible voice instruction categories
-        voice_categories = [
-            "Voice", "Pacing", "Pronunciation", "Delivery",
-            "Tone", "Inflection", "Word Choice", "Emphasis",
-            "Pauses", "Emotion"
-        ]
-        
-        # Priority: mood-specific instructions override base instructions
-        for key in voice_categories:
-            if key in mood_voice_instructions:
-                structured_instructions.append(f"{key}: {mood_voice_instructions[key]}")
-                if DEBUG:
-                    print(f"Using mood-specific {key} instruction")
-            elif key in base_voice_instructions:
-                structured_instructions.append(f"{key}: {base_voice_instructions[key]}")
-                if DEBUG:
-                    print(f"Using base {key} instruction")
-            elif DEBUG:
-                print(f"No instruction found for {key}")
-                
-        # Add any unrecognized instructions at the end
-        if "Additional" in base_voice_instructions:
-            structured_instructions.append("Additional Instructions:")
-            structured_instructions.append(base_voice_instructions["Additional"])
-            if DEBUG:
-                print("Added unrecognized instructions to final output")
-        
-        # Add mood context
-        if detected_mood and mood_prompt:
-            structured_instructions.append(f"Current Mood: {detected_mood}")
-            structured_instructions.append(f"Mood Context: {mood_prompt}")
-            
-        # Format the final instructions in the OpenAI-preferred format
-        voice_instructions = "\n\n".join(structured_instructions)
-            
-        # Log TTS parameters and instructions if DEBUG is enabled
-        if DEBUG:
-            print(f"\nTTS Configuration:")
-            print(f"Model: {model} | Voice: {voice} | Speed: {speed}")
-            print("\nVoice Instructions:")
-            print("-------------------")
-            print(voice_instructions)
-            print("-------------------\n")
-        
-        # Notify that AI is about to speak
+            moods = json.loads((directory / "prompts.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            moods = {}
+        mood = moods.get(detected_mood) if isinstance(moods, dict) else None
+        if isinstance(mood, str):
+            delivery.update(_mood_directions(mood))
+    return "\n".join(f"{key}: {value}" for key, value in delivery.items())
+
+
+async def enhanced_text_to_speech(text, detected_mood=None):
+    """Speak the filtered reply using hosted OpenAI speech and character delivery."""
+    global enhanced_audio_playing
+
+    if not text.strip() or is_enhanced_audio_stop_requested():
+        return
+    playback = None
+    try:
         await send_message_to_enhanced_clients({"action": "ai_start_speaking"})
-        
-        # Make the actual API call to OpenAI for TTS
-        url = "https://api.openai.com/v1/audio/speech"
-        headers = {
-            "Authorization": f"Bearer {openai_api_key}",
-            "Content-Type": "application/json"
-        }
-        
-        payload = {
-            "model": model,
-            "input": text,
-            "voice": voice,
-            "speed": speed,
-            "response_format": "wav"  # Changed from mp3 to wav for lower latency
-        }
-        
-        # Add voice instructions for gpt-4o-mini-tts
-        if model == "gpt-4o-mini-tts" and voice_instructions:
-            payload["voice_instructions"] = voice_instructions
-            
-            # Debug - print instructions only if DEBUG is enabled
-            if DEBUG:
-                print(f"Voice instructions being sent to TTS model:")
-                print(voice_instructions)
-        
-        # Make the API call
-        async with aiohttp.ClientSession() as session:
-            async with session.post(url, headers=headers, json=payload) as response:
-                if response.status == 200:
-                    # Save the audio file
-                    with open(enhanced_audio_filename, "wb") as f:
-                        f.write(await response.read())
-                    
-                    # Signal that audio is about to play (for animation synchronization)
-                    await send_message_to_enhanced_clients({"action": "audio_actually_playing"})
-                    
-                    # Play audio on a worker thread so pause/resume commands can be handled.
-                    try:
-                        await asyncio.to_thread(sync_play_enhanced_audio, enhanced_audio_filename)
-                    except Exception as e:
-                        print(f"Error playing audio: {e}")
-                        # Just wait an estimated amount of time if playback fails
-                        estimated_duration = len(text) * 0.08
-                        await asyncio.sleep(estimated_duration)
-                    
-                else:
-                    error_text = await response.text()
-                    print(f"Error from OpenAI TTS API: {error_text}")
-                    raise Exception(f"TTS API error: {response.status} - {error_text}")
-        
-        # Signal that AI has stopped speaking
+        await synthesize_speech(
+            text,
+            ENHANCED_AUDIO_PATH,
+            voice=enhanced_voice,
+            speed=enhanced_speed,
+            instructions=_voice_instructions(get_current_character(), detected_mood),
+        )
+        if is_enhanced_audio_stop_requested():
+            return
+        enhanced_audio_playing = True
+        await send_message_to_enhanced_clients({"action": "audio_actually_playing"})
+        playback = asyncio.create_task(
+            asyncio.to_thread(sync_play_enhanced_audio, str(ENHANCED_AUDIO_PATH))
+        )
+        await asyncio.shield(playback)
+    except asyncio.CancelledError:
+        # Cancelling to_thread cannot interrupt a blocking device write. Keep
+        # the stop flag set until the worker closes the stream and the WAV.
+        request_enhanced_audio_stop()
+        if playback is not None:
+            await asyncio.gather(playback, return_exceptions=True)
+        raise
+    except Exception as exc:
+        detail = str(exc) if isinstance(exc, SpeechError) else "Could not generate or play OpenAI speech."
+        await send_message_to_enhanced_clients({"action": "error", "message": f"TTS Error: {detail}"})
+    finally:
+        enhanced_audio_playing = False
+        request_enhanced_audio_resume()
         await send_message_to_enhanced_clients({"action": "ai_stop_speaking"})
-        
-    except Exception as e:
-        print(f"Error in enhanced text-to-speech: {e}")
-        await send_message_to_enhanced_clients({
-            "action": "error",
-            "message": f"TTS Error: {str(e)}"
-        })
-        # Make sure to stop speaking in case of error
-        await send_message_to_enhanced_clients({"action": "ai_stop_speaking"})
+
 
 async def enhanced_conversation_loop():
     """Main conversation loop for the enhanced interface."""
     global enhanced_conversation_active, conversation_history
-
-    # Import get_current_character at the top level to avoid shadowing
-    from .shared import get_current_character as get_character
 
     try:
         # Keep context of the conversation
@@ -526,7 +340,7 @@ async def enhanced_conversation_loop():
                         "message": msg['content']
                     })
         
-        character_name = get_character()
+        character_name = get_current_character()
         character_prompt_file = os.path.join(characters_folder, character_name, f"{character_name}.txt")
         # character_audio_file = os.path.join(characters_folder, character_name, f"{character_name}.wav")
         
@@ -711,8 +525,12 @@ async def enhanced_conversation_loop():
         except:
             pass
         
-        # Set active flag to False
-        enhanced_conversation_active = False
+        # On voice exit, update the controls before another Start can run.
+        # Explicit Stop already holds the lock and handles its own notification.
+        if enhanced_conversation_active:
+            async with _conversation_lock:
+                enhanced_conversation_active = False
+                await send_message_to_enhanced_clients({"action": "conversation_stopped"})
 
 async def enhanced_chat_completion(prompt, system_message, mood_prompt, conversation_history=None):
     """Get chat completion from OpenAI using the specified model."""
@@ -844,15 +662,24 @@ async def enhanced_chat_completion(prompt, system_message, mood_prompt, conversa
         return f"Error: {str(e)}"
 
 async def start_enhanced_conversation(character=None, speed=None, model=None, voice=None, ttsModel=None, transcriptionModel=None):
-    """Start a new enhanced conversation."""
-    global enhanced_conversation_active, enhanced_conversation_task, enhanced_speed, enhanced_voice, enhanced_model, enhanced_tts_model, enhanced_transcription_model, conversation_history
+    """Start only after the previous conversation has finished stopping."""
+    async with _conversation_lock:
+        if enhanced_conversation_active:
+            result = {"status": "already_running"}
+        else:
+            result = await _start_enhanced_conversation(character, speed, model, voice, transcriptionModel)
+
+        # Keep settings and playback events on the same ordered WebSocket.
+        await send_message_to_enhanced_clients({"action": "enhanced_state", **enhanced_session_state()})
+        return result
+
+
+async def _start_enhanced_conversation(character, speed, model, voice, transcriptionModel):
+    global enhanced_conversation_active, enhanced_conversation_task, enhanced_speed, enhanced_voice, enhanced_model, enhanced_transcription_model, conversation_history
     reset_enhanced_audio_controls()
-    
-    # Import get_current_character at the top level to avoid shadowing
-    from .shared import get_current_character as get_character
-    
+
     # Track previous character for history management
-    previous_character = get_character()
+    previous_character = get_current_character()
     
     # Set character if provided
     if character:
@@ -860,7 +687,7 @@ async def start_enhanced_conversation(character=None, speed=None, model=None, vo
         set_current_character(character)
     
     # Get current character after setting
-    current_character = get_character()
+    current_character = get_current_character()
     
     # Check if we're switching characters
     is_character_switch = previous_character != current_character
@@ -893,29 +720,19 @@ async def start_enhanced_conversation(character=None, speed=None, model=None, vo
         except Exception as e:
             print(f"Error sending character switch message: {e}")
     
-    # Set speed if provided
-    if speed:
-        enhanced_speed = speed
+    enhanced_speed = normalize_hosted_speed(speed if speed is not None else os.getenv("VOICE_SPEED"))
         
     # Set model if provided
     if model:
         enhanced_model = normalize_openai_model(model, hosted=True)
         
-    # Set voice if provided
-    if voice:
-        enhanced_voice = voice
-        
-    # Set TTS model if provided
-    if ttsModel:
-        enhanced_tts_model = ttsModel
+    # Older clients still send ttsModel. Enhanced always uses hosted speech.
+    if voice is not None:
+        enhanced_voice = normalize_hosted_voice(voice)
         
     # Set transcription model if provided
     if transcriptionModel:
         enhanced_transcription_model = transcriptionModel
-    
-    # Check if already running
-    if enhanced_conversation_active:
-        return {"status": "already_running"}
     
     # Check if this is a story or game character
     is_story_character = current_character.startswith("story_") or current_character.startswith("game_")
@@ -1011,31 +828,26 @@ async def start_enhanced_conversation(character=None, speed=None, model=None, vo
 async def stop_enhanced_conversation():
     """Stop the currently running enhanced conversation."""
     global enhanced_conversation_active, enhanced_conversation_task
-    
-    # Set the flag to stop the conversation loop
-    enhanced_conversation_active = False
-    request_enhanced_audio_stop()
-    
-    # Send a message to clients that conversation is stopping
-    try:
+
+    async with _conversation_lock:
+        enhanced_conversation_active = False
+        request_enhanced_audio_stop()
+        task = enhanced_conversation_task
+        if task and not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        enhanced_conversation_task = None
+
         await send_message_to_enhanced_clients({
-            "message": "Stopping conversation...",
-            "action": "conversation_stopped"
+            "message": "Conversation stopped.",
+            "action": "conversation_stopped",
         })
-    except Exception as e:
-        print(f"Error sending stop message: {e}")
+        return {"status": "stopped"}
 
-    if enhanced_conversation_task and not enhanced_conversation_task.done():
-        enhanced_conversation_task.cancel()
-        try:
-            await enhanced_conversation_task
-        except asyncio.CancelledError:
-            pass
-
-    enhanced_conversation_task = None
-    return {"status": "stopped"}
 
 async def pause_enhanced_audio_playback():
+    if not enhanced_audio_playing or is_enhanced_audio_stop_requested():
+        return {"status": "not_playing"}
     request_enhanced_audio_pause()
     await send_message_to_enhanced_clients({"action": "audio_paused"})
     return {"status": "paused"}

@@ -20,7 +20,14 @@ from .chat_models import (
 )
 from .shared import clients, set_current_character, conversation_history, add_client, remove_client
 from .app_logic import start_conversation, stop_conversation, pause_audio_playback, resume_audio_playback, set_env_variable, save_conversation_history, characters_folder, set_transcription_model, fetch_ollama_models, load_character_prompt, save_character_specific_history
-from .enhanced_logic import start_enhanced_conversation, stop_enhanced_conversation, pause_enhanced_audio_playback, resume_enhanced_audio_playback
+from .enhanced_logic import (
+    enhanced_session_state,
+    enhanced_settings,
+    pause_enhanced_audio_playback,
+    resume_enhanced_audio_playback,
+    start_enhanced_conversation,
+    stop_enhanced_conversation,
+)
 from .openai_realtime import (
     DEFAULT_LOCAL_REALTIME_CALLS_URL,
     DEFAULT_LOCAL_REALTIME_SILENCE_MS,
@@ -40,6 +47,13 @@ from .openai_realtime import (
     normalize_local_realtime_voice,
     normalize_openai_realtime_model,
     normalize_realtime_provider,
+)
+from .openai_tts import (
+    DEFAULT_OPENAI_TTS_SPEECH_URL,
+    HOSTED_VOICES,
+    custom_tts_headers,
+    is_custom_openai_tts_url,
+    normalize_hosted_voice,
 )
 from .xai_compat import normalize_xai_model
 import logging
@@ -175,7 +189,10 @@ async def get_index(request: Request):
     tts_providers = _dashboard_tts_providers()
     model_provider = _dashboard_selected_provider(model_providers, configured_model_provider)
     tts_provider = _dashboard_selected_provider(tts_providers, configured_tts_provider)
-    openai_tts_voice = os.getenv("OPENAI_TTS_VOICE", "alloy")
+    custom_tts = is_custom_openai_tts_url()
+    openai_tts_voice = os.getenv("OPENAI_TTS_VOICE")
+    if not custom_tts:
+        openai_tts_voice = normalize_hosted_voice(openai_tts_voice)
     openai_model = normalize_openai_model(os.getenv("OPENAI_MODEL"))
     xai_model = normalize_xai_model(os.getenv("XAI_MODEL"))
     anthropic_model = normalize_anthropic_model(os.getenv("ANTHROPIC_MODEL"))
@@ -199,6 +216,7 @@ async def get_index(request: Request):
         "configured_tts_provider": configured_tts_provider,
         "tts_providers": tts_providers,
         "openai_tts_voice": openai_tts_voice,
+        "openai_tts_voices": () if custom_tts else HOSTED_VOICES,
         "openai_model": openai_model,
         "openai_models": OPENAI_CHAT_MODELS,
         "xai_model": xai_model,
@@ -273,26 +291,19 @@ async def get_elevenlabs_voices():
 
 @app.get("/enhanced", response_class=HTMLResponse)
 async def get_enhanced(request: Request):
-    from .enhanced_logic import enhanced_model
+    from .enhanced_logic import enhanced_model, enhanced_voice
 
     return templates.TemplateResponse(request, "enhanced.html", {
         "request": request,
         "openai_models": OPENAI_CHAT_MODELS,
         "openai_model": enhanced_model,
+        "openai_tts_voice": normalize_hosted_voice(enhanced_voice),
+        "openai_tts_voices": HOSTED_VOICES,
     })
 
 @app.get("/enhanced_defaults")
 async def get_enhanced_defaults():
-    from .enhanced_logic import enhanced_voice, enhanced_model, enhanced_tts_model, enhanced_transcription_model
-    from .shared import get_current_character
-    
-    return {
-        "character": get_current_character(),
-        "voice": enhanced_voice,
-        "model": enhanced_model,
-        "tts_model": enhanced_tts_model,
-        "transcription_model": enhanced_transcription_model
-    }
+    return enhanced_settings()
 
 @app.post("/set_character")
 async def set_character(request: Request):
@@ -334,24 +345,19 @@ async def start_enhanced_conversation_route(request: Request):
     speed = data.get("speed")
     model = data.get("model")
     voice = data.get("voice")
-    tts_model = data.get("ttsModel")
     transcription_model = data.get("transcriptionModel")
     
-    asyncio.create_task(start_enhanced_conversation(
+    return await start_enhanced_conversation(
         character=character,
         speed=speed,
         model=model,
         voice=voice,
-        ttsModel=tts_model,
-        transcriptionModel=transcription_model
-    ))
-    
-    return {"status": "started"}
+        transcriptionModel=transcription_model,
+    )
 
 @app.post("/stop_enhanced_conversation")
 async def stop_enhanced_conversation_route():
-    await stop_enhanced_conversation()
-    return {"status": "stopped"}
+    return await stop_enhanced_conversation()
 
 @app.post("/pause_enhanced_audio")
 async def pause_enhanced_audio_route():
@@ -633,7 +639,10 @@ async def websocket_endpoint(websocket: WebSocket):
             elif message["action"] == "set_tts":
                 set_env_variable("TTS_PROVIDER", message["tts"])
             elif message["action"] == "set_openai_voice":
-                set_env_variable("OPENAI_TTS_VOICE", message["voice"])
+                voice = message["voice"]
+                if not is_custom_openai_tts_url():
+                    voice = normalize_hosted_voice(voice)
+                set_env_variable("OPENAI_TTS_VOICE", voice)
             elif message["action"] == "set_openai_model":
                 set_env_variable("OPENAI_MODEL", message["model"])
             elif message["action"] == "set_ollama_model":
@@ -707,13 +716,8 @@ async def websocket_enhanced_endpoint(websocket: WebSocket):
     print(f"Enhanced WebSocket client {id(websocket)} connected")
     logging.info("connection open")
     
-    # Notify client they are connected successfully
     try:
-        await websocket.send_json({"action": "connected"})
-    except:
-        pass
-    
-    try:
+        await websocket.send_json({"action": "connected", **enhanced_session_state()})
         # Process messages from the client
         while True:
             data = await websocket.receive_text()
@@ -898,17 +902,8 @@ async def get_character_history():
         return {"status": "error", "message": str(e)}
 
 
-DEFAULT_OPENAI_TTS_SPEECH_URL = "https://api.openai.com/v1/audio/speech"
-
-
 def openai_tts_speech_url() -> str:
     return os.getenv("OPENAI_TTS_URL", DEFAULT_OPENAI_TTS_SPEECH_URL).strip()
-
-
-def is_custom_openai_tts_url(url: str | None = None) -> bool:
-    speech_url = (url or openai_tts_speech_url()).rstrip("/").lower()
-    default_url = DEFAULT_OPENAI_TTS_SPEECH_URL.rstrip("/").lower()
-    return speech_url != default_url
 
 
 def openai_tts_api_base(url: str | None = None) -> str:
@@ -1075,32 +1070,29 @@ async def get_openai_tts_voices():
         return {"local": False, "voices": []}
 
     base = openai_tts_api_base()
-    headers = {"Content-Type": "application/json"}
-    api_key = os.getenv("OPENAI_API_KEY", "").strip()
-    if api_key:
-        headers["Authorization"] = f"Bearer {api_key}"
-
+    headers = custom_tts_headers()
     candidate_urls = [f"{base}/voices", f"{base}/audio/voices"]
-    connector = aiohttp.TCPConnector(ssl=False)
 
     try:
-        async with aiohttp.ClientSession(connector=connector) as session:
+        async with aiohttp.ClientSession() as session:
             last_error = None
             for voices_url in candidate_urls:
                 try:
-                    async with session.get(voices_url, headers=headers, timeout=5) as response:
+                    async with session.get(
+                        voices_url, headers=headers, timeout=5, allow_redirects=False
+                    ) as response:
                         if response.status != 200:
-                            last_error = f"HTTP {response.status} from {voices_url}"
+                            last_error = f"HTTP {response.status}"
                             continue
                         data = await response.json()
                         voices = _parse_openai_compatible_voices(data)
                         if voices:
-                            return {"local": True, "voices": voices, "source": voices_url}
-                        last_error = f"No voices in response from {voices_url}"
+                            return {"local": True, "voices": voices}
+                        last_error = "No voices in server response"
                 except aiohttp.ClientConnectorError:
-                    last_error = f"Server not reachable at {voices_url}"
+                    last_error = "Voice server not reachable"
                 except asyncio.TimeoutError:
-                    last_error = f"Timeout connecting to {voices_url}"
+                    last_error = "Timeout connecting to voice server"
 
             logger.info(
                 "Custom OpenAI TTS URL configured but no voices returned (%s)",
@@ -1108,8 +1100,8 @@ async def get_openai_tts_voices():
             )
             return {"local": True, "voices": [], "error": last_error or "No voices found"}
     except Exception as e:
-        logger.error(f"Error fetching custom OpenAI TTS voices: {e}")
-        return {"local": True, "voices": [], "error": str(e)}
+        logger.error("Error fetching custom OpenAI TTS voices (%s)", type(e).__name__)
+        return {"local": True, "voices": [], "error": "Could not retrieve voices from the speech server."}
 
 
 @app.get("/kokoro_voices")

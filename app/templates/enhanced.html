@@ -260,7 +260,7 @@
         </section>
 
         <div class="controls">
-            <button id="startBtn" class="control-button">Start</button>
+            <button id="startBtn" class="control-button" disabled>Start</button>
             <button id="pauseAudioBtn" class="control-button" disabled>Pause</button>
             <button id="stopBtn" class="control-button" disabled>Stop</button>
             <button id="clearBtn" class="control-button">Clear</button>
@@ -275,17 +275,9 @@
             <div class="setting-group">
                 <label for="voiceSelect">Voice:</label>
                 <select id="voiceSelect">
-                    <option value="alloy">Alloy - female</option>
-                    <option value="echo">Echo - male</option>
-                    <option value="fable">Fable - male</option>
-                    <option value="onyx">Onyx - male</option>
-                    <option value="nova">Nova - female</option>
-                    <option value="shimmer">Shimmer - female</option>
-                    <option value="sage">Sage - female</option>
-                    <option value="coral">Coral - female</option>
-                    <option value="ash">Ash - male</option>
-                    <option value="ballad">Ballad - male - no tts-1</option>
-                    <option value="verse">Verse - male - no tts-1</option>
+                    {% for voice in openai_tts_voices %}
+                    <option value="{{ voice }}"{% if voice == openai_tts_voice %} selected{% endif %}>{{ voice|capitalize }}</option>
+                    {% endfor %}
                 </select>
             </div>
             
@@ -295,15 +287,6 @@
                     {% for model, label in openai_models.items() %}
                     <option value="{{ model }}"{% if model == openai_model %} selected{% endif %}>{{ label }}</option>
                     {% endfor %}
-                </select>
-            </div>
-            
-            <div class="setting-group">
-                <label for="ttsModelSelect">TTS Model:</label>
-                <select id="ttsModelSelect">
-                    <option value="gpt-4o-mini-tts" selected>GPT-4o Mini TTS</option>
-                    <option value="tts-1">TTS-1</option>
-                    <option value="tts-1-hd">TTS-1 HD</option>
                 </select>
             </div>
             
