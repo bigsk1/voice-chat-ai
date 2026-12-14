@@ -25,6 +25,12 @@ document.addEventListener("DOMContentLoaded", function() {
     let hasStarted = false;
     let transitionPending = false;
     let sessionReady = false;
+    // These selections stay local until Start. Reconnecting while idle must
+    // preserve edits, even if the initial connection was slow.
+    const pendingSettings = new Set();
+    for (const select of [voiceSelect, modelSelect, transcriptionModelSelect]) {
+        select.addEventListener('change', () => pendingSettings.add(select));
+    }
     let listeningIndicator = null;
     
     // For message queue management (like the main page)
@@ -52,6 +58,7 @@ document.addEventListener("DOMContentLoaded", function() {
             processQueuedMessages();
         }
 
+        if (state.active) pendingSettings.clear();
         const settings = state.settings;
         for (const [select, value] of [
             [characterSelect, settings.character],
@@ -59,6 +66,7 @@ document.addEventListener("DOMContentLoaded", function() {
             [modelSelect, settings.model],
             [transcriptionModelSelect, settings.transcription_model],
         ]) {
+            if (pendingSettings.has(select)) continue;
             if (Array.from(select.options).some(option => option.value === value)) {
                 select.value = value;
             }
