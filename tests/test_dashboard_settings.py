@@ -114,6 +114,39 @@ def test_enhanced_selects_configured_model_before_javascript_runs(monkeypatch):
     assert client.get("/enhanced_defaults").json()["model"] == "gpt-6-luna"
 
 
+def test_enhanced_reconnect_restores_paused_session_without_restarting(monkeypatch):
+    from app import enhanced_logic as enhanced
+
+    monkeypatch.setattr(enhanced, "enhanced_conversation_active", True)
+    monkeypatch.setattr(enhanced, "enhanced_voice", "echo")
+    monkeypatch.setattr(enhanced, "enhanced_audio_playing", True)
+    monkeypatch.setattr(enhanced, "enhanced_audio_pause_requested", False)
+    monkeypatch.setattr(enhanced, "enhanced_audio_stop_requested", False)
+    start = AsyncMock()
+    monkeypatch.setattr(enhanced, "_start_enhanced_conversation", start)
+    monkeypatch.setenv("UI_SERVER_LOGS", "false")
+    with TestClient(app) as client:
+        with client.websocket_connect("/ws_enhanced") as socket:
+            assert socket.receive_json()["playing"]
+            assert client.post("/pause_enhanced_audio").json()["status"] == "paused"
+            assert socket.receive_json()["action"] == "audio_paused"
+
+        with client.websocket_connect("/ws_enhanced") as socket:
+            state = socket.receive_json()
+            assert state["action"] == "connected"
+            assert state["active"] and state["playing"] and state["paused"]
+            assert state["settings"]["voice"] == "echo"
+            result = client.post("/start_enhanced_conversation", json={"voice": "marin"})
+            assert result.json()["status"] == "already_running"
+            assert socket.receive_json() == {**state, "action": "enhanced_state"}
+            start.assert_not_awaited()
+            assert client.post("/resume_enhanced_audio").json()["status"] == "resumed"
+            assert socket.receive_json()["action"] == "audio_resumed"
+
+        with client.websocket_connect("/ws_enhanced") as socket:
+            assert socket.receive_json() == {**state, "paused": False}
+
+
 def test_hosted_voice_pickers_use_supported_defaults(clean_dashboard_env, monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "test-key")
     monkeypatch.setenv("OPENAI_TTS_VOICE", "unknown-voice")

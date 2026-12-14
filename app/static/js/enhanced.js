@@ -24,6 +24,7 @@ document.addEventListener("DOMContentLoaded", function() {
     let isRecording = false;
     let hasStarted = false;
     let transitionPending = false;
+    let sessionReady = false;
     let listeningIndicator = null;
     
     // For message queue management (like the main page)
@@ -32,9 +33,36 @@ document.addEventListener("DOMContentLoaded", function() {
     let isAudioPaused = false;
     
     function updateConversationButtons() {
-        const busy = transitionPending || websocket?.readyState !== WebSocket.OPEN;
+        const busy = transitionPending || !sessionReady || websocket?.readyState !== WebSocket.OPEN;
         startBtn.disabled = busy || hasStarted;
         stopBtn.disabled = busy || !hasStarted;
+    }
+
+    function restoreSession(state) {
+        sessionReady = true;
+        hasStarted = state.active;
+        isAISpeaking = state.playing;
+        updateConversationButtons();
+        if (isAISpeaking) {
+            showVoiceWaveAnimation();
+            setPauseAudioState(state.paused);
+        } else {
+            hideVoiceWaveAnimation();
+            resetPauseAudioButton(true);
+            processQueuedMessages();
+        }
+
+        const settings = state.settings;
+        for (const [select, value] of [
+            [characterSelect, settings.character],
+            [voiceSelect, settings.voice],
+            [modelSelect, settings.model],
+            [transcriptionModelSelect, settings.transcription_model],
+        ]) {
+            if (Array.from(select.options).some(option => option.value === value)) {
+                select.value = value;
+            }
+        }
     }
 
     function connectWebSocket() {
@@ -48,8 +76,6 @@ document.addEventListener("DOMContentLoaded", function() {
         
         websocket.onopen = function(event) {
             console.log("WebSocket connection established");
-            updateConversationButtons();
-            resetPauseAudioButton(true);
             reconnectAttempts = 0; // Reset reconnect counter on successful connection
             displayMessage("Connected to server", "system-message");
         };
@@ -151,8 +177,8 @@ document.addEventListener("DOMContentLoaded", function() {
                 hideVoiceWaveAnimation();
                 isAISpeaking = false;
                 processQueuedMessages(); // Process any remaining messages
-            } else if (data.action === "connected") {
-                console.log("WebSocket connection confirmed by server");
+            } else if (data.action === "connected" || data.action === "enhanced_state") {
+                restoreSession(data);
             } else if (data.message) {
                 if (data.message.startsWith("You:")) {
                     // User messages are displayed immediately
@@ -175,8 +201,8 @@ document.addEventListener("DOMContentLoaded", function() {
         
         websocket.onclose = function(event) {
             console.log("WebSocket connection closed", event);
-            startBtn.disabled = true;
-            stopBtn.disabled = true;
+            sessionReady = false;
+            updateConversationButtons();
             resetPauseAudioButton(true);
             
             // Reset mic icon on disconnect
@@ -416,7 +442,12 @@ document.addEventListener("DOMContentLoaded", function() {
         })
         .then(response => {
             if (!response.ok) throw new Error(`Start failed (HTTP ${response.status})`);
-            hasStarted = true;
+            return response.json();
+        })
+        .then(data => {
+            if (data.status === "already_running") {
+                displayMessage("A conversation is already running. Stop it before starting with new settings.", "system-message");
+            }
         })
         .catch(error => {
             console.error("Error starting conversation:", error);
@@ -453,7 +484,6 @@ document.addEventListener("DOMContentLoaded", function() {
         fetch('/stop_enhanced_conversation', { method: 'POST' })
         .then(response => {
             if (!response.ok) throw new Error(`Stop failed (HTTP ${response.status})`);
-            hasStarted = false;
         })
         .catch(error => {
             console.error("Error stopping conversation:", error);
@@ -548,7 +578,7 @@ document.addEventListener("DOMContentLoaded", function() {
     
     // Fetch available characters
     function fetchCharacters() {
-        fetch('/characters')
+        return fetch('/characters')
             .then(response => response.json())
             .then(data => {
                 characterSelect.innerHTML = '';
@@ -566,29 +596,6 @@ document.addEventListener("DOMContentLoaded", function() {
             .catch(error => {
                 console.error('Error fetching characters:', error);
                 displayMessage("Failed to load characters", "error-message");
-            });
-    }
-    
-    // Fetch default settings from server
-    function fetchDefaultSettings() {
-        fetch('/enhanced_defaults')
-            .then(response => response.json())
-            .then(data => {
-                // Wait a moment to ensure the character dropdown is populated
-                setTimeout(() => {
-                    // Set default character
-                    if (data.character && characterSelect.querySelector(`option[value="${data.character}"]`)) {
-                        characterSelect.value = data.character;
-                    }
-                    
-                    // Set default transcription model
-                    if (data.transcription_model && transcriptionModelSelect.querySelector(`option[value="${data.transcription_model}"]`)) {
-                        transcriptionModelSelect.value = data.transcription_model;
-                    }
-                }, 300); // Small delay to ensure dropdowns are populated
-            })
-            .catch(error => {
-                console.error('Error fetching default settings:', error);
             });
     }
     
@@ -700,9 +707,8 @@ document.addEventListener("DOMContentLoaded", function() {
     // Initialize
     loadThemePreference();
     setDarkModeDefault();
-    fetchCharacters();
-    fetchDefaultSettings();
-    connectWebSocket();
+    // The WebSocket supplies the active settings once the options exist.
+    fetchCharacters().then(connectWebSocket);
     startHeartbeat();
     updateConversationButtons();
     resetPauseAudioButton(true);

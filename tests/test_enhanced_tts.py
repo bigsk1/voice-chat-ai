@@ -65,7 +65,7 @@ def test_enhanced_uses_hosted_speech_and_only_vocal_directions(speech, monkeypat
     }
     speech.play.assert_called_once_with(str(tmp_path / "reply.wav"))
     assert [event["action"] for event in speech.events] == [
-        "ai_start_speaking", "audio_actually_playing", "ai_stop_speaking",
+        "enhanced_state", "ai_start_speaking", "audio_actually_playing", "ai_stop_speaking",
     ]
 
 
@@ -147,6 +147,17 @@ def test_cancelled_speech_stops_without_an_error(speech, during_playback):
     if during_playback:
         expected.append("audio_actually_playing")
     assert [event["action"] for event in speech.events] == [*expected, "ai_stop_speaking"]
+
+
+def test_late_pause_cannot_silence_the_next_reply(speech, monkeypatch):
+    monkeypatch.setattr(enhanced, "enhanced_conversation_active", True)
+    speech.play.side_effect = lambda _path: enhanced.request_enhanced_audio_pause()
+
+    asyncio.run(enhanced.enhanced_text_to_speech("First"))
+    assert not enhanced.is_enhanced_audio_pause_requested()
+    assert asyncio.run(enhanced.pause_enhanced_audio_playback()) == {"status": "not_playing"}
+    assert not enhanced.is_enhanced_audio_pause_requested()
+    assert not any(event["action"] == "audio_paused" for event in speech.events)
 
 
 def test_stop_requested_during_synthesis_skips_playback(speech):

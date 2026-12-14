@@ -20,7 +20,14 @@ from .chat_models import (
 )
 from .shared import clients, set_current_character, conversation_history, add_client, remove_client
 from .app_logic import start_conversation, stop_conversation, pause_audio_playback, resume_audio_playback, set_env_variable, save_conversation_history, characters_folder, set_transcription_model, fetch_ollama_models, load_character_prompt, save_character_specific_history
-from .enhanced_logic import start_enhanced_conversation, stop_enhanced_conversation, pause_enhanced_audio_playback, resume_enhanced_audio_playback
+from .enhanced_logic import (
+    enhanced_session_state,
+    enhanced_settings,
+    pause_enhanced_audio_playback,
+    resume_enhanced_audio_playback,
+    start_enhanced_conversation,
+    stop_enhanced_conversation,
+)
 from .openai_realtime import (
     DEFAULT_LOCAL_REALTIME_CALLS_URL,
     DEFAULT_LOCAL_REALTIME_SILENCE_MS,
@@ -43,7 +50,6 @@ from .openai_realtime import (
 )
 from .openai_tts import (
     DEFAULT_OPENAI_TTS_SPEECH_URL,
-    DEFAULT_TTS_MODEL,
     HOSTED_VOICES,
     custom_tts_headers,
     is_custom_openai_tts_url,
@@ -297,16 +303,7 @@ async def get_enhanced(request: Request):
 
 @app.get("/enhanced_defaults")
 async def get_enhanced_defaults():
-    from .enhanced_logic import enhanced_voice, enhanced_model, enhanced_transcription_model
-    from .shared import get_current_character
-    
-    return {
-        "character": get_current_character(),
-        "voice": normalize_hosted_voice(enhanced_voice),
-        "model": enhanced_model,
-        "tts_model": DEFAULT_TTS_MODEL,
-        "transcription_model": enhanced_transcription_model
-    }
+    return enhanced_settings()
 
 @app.post("/set_character")
 async def set_character(request: Request):
@@ -719,13 +716,8 @@ async def websocket_enhanced_endpoint(websocket: WebSocket):
     print(f"Enhanced WebSocket client {id(websocket)} connected")
     logging.info("connection open")
     
-    # Notify client they are connected successfully
     try:
-        await websocket.send_json({"action": "connected"})
-    except:
-        pass
-    
-    try:
+        await websocket.send_json({"action": "connected", **enhanced_session_state()})
         # Process messages from the client
         while True:
             data = await websocket.receive_text()

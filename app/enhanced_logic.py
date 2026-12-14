@@ -6,7 +6,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 from fastapi import APIRouter
-from .shared import clients, conversation_history, is_client_active, set_client_inactive
+from .shared import clients, conversation_history, get_current_character, is_client_active, set_client_inactive
 from .app_logic import (
     save_conversation_history,
     open_file,
@@ -61,6 +61,7 @@ ENHANCED_AUDIO_PATH = Path(__file__).resolve().parents[1] / "outputs" / "output_
 enhanced_transcription_model = os.getenv("OPENAI_TRANSCRIPTION_MODEL", "gpt-4o-mini-transcribe")
 enhanced_audio_stop_requested = False
 enhanced_audio_pause_requested = False
+enhanced_audio_playing = False
 
 # Debug flags to control verbose output
 DEBUG_AUDIO_LEVELS = False  # Set to True to see audio level output in the console
@@ -68,6 +69,27 @@ DEBUG = os.getenv("DEBUG", "false").lower() == "true"  # Control detailed debug 
 
 # Quit phrases that will stop the conversation when detected
 QUIT_PHRASES = ["quit", "exit"]
+
+def enhanced_settings():
+    return {
+        "character": get_current_character(),
+        "voice": normalize_hosted_voice(enhanced_voice),
+        "model": enhanced_model,
+        "tts_model": DEFAULT_TTS_MODEL,
+        "transcription_model": enhanced_transcription_model,
+    }
+
+
+def enhanced_session_state():
+    """Restore an existing conversation without starting another speech request."""
+    playing = enhanced_conversation_active and enhanced_audio_playing
+    return {
+        "active": enhanced_conversation_active,
+        "playing": playing,
+        "paused": playing and enhanced_audio_pause_requested,
+        "settings": enhanced_settings(),
+    }
+
 
 def request_enhanced_audio_stop():
     global enhanced_audio_stop_requested, enhanced_audio_pause_requested
@@ -136,7 +158,10 @@ async def send_message_to_enhanced_clients(message):
     client_count = 0
     active_count = 0
     
+    enhanced_only = isinstance(message, dict) and message.get("action") == "enhanced_state"
     for client in tuple(clients):
+        if enhanced_only and not client.scope["path"].endswith("/ws_enhanced"):
+            continue
         client_count += 1
         if not is_client_active(client):
             continue
@@ -254,7 +279,7 @@ def _voice_instructions(character, detected_mood):
 
 async def enhanced_text_to_speech(text, detected_mood=None):
     """Speak the filtered reply using hosted OpenAI speech and character delivery."""
-    from .shared import get_current_character
+    global enhanced_audio_playing
 
     if not text.strip() or is_enhanced_audio_stop_requested():
         return
@@ -270,6 +295,7 @@ async def enhanced_text_to_speech(text, detected_mood=None):
         )
         if is_enhanced_audio_stop_requested():
             return
+        enhanced_audio_playing = True
         await send_message_to_enhanced_clients({"action": "audio_actually_playing"})
         playback = asyncio.create_task(
             asyncio.to_thread(sync_play_enhanced_audio, str(ENHANCED_AUDIO_PATH))
@@ -286,15 +312,14 @@ async def enhanced_text_to_speech(text, detected_mood=None):
         detail = str(exc) if isinstance(exc, SpeechError) else "Could not generate or play OpenAI speech."
         await send_message_to_enhanced_clients({"action": "error", "message": f"TTS Error: {detail}"})
     finally:
+        enhanced_audio_playing = False
+        request_enhanced_audio_resume()
         await send_message_to_enhanced_clients({"action": "ai_stop_speaking"})
 
 
 async def enhanced_conversation_loop():
     """Main conversation loop for the enhanced interface."""
     global enhanced_conversation_active, conversation_history
-
-    # Import get_current_character at the top level to avoid shadowing
-    from .shared import get_current_character as get_character
 
     try:
         # Keep context of the conversation
@@ -315,7 +340,7 @@ async def enhanced_conversation_loop():
                         "message": msg['content']
                     })
         
-        character_name = get_character()
+        character_name = get_current_character()
         character_prompt_file = os.path.join(characters_folder, character_name, f"{character_name}.txt")
         # character_audio_file = os.path.join(characters_folder, character_name, f"{character_name}.wav")
         
@@ -500,8 +525,12 @@ async def enhanced_conversation_loop():
         except:
             pass
         
-        # Set active flag to False
-        enhanced_conversation_active = False
+        # On voice exit, update the controls before another Start can run.
+        # Explicit Stop already holds the lock and handles its own notification.
+        if enhanced_conversation_active:
+            async with _conversation_lock:
+                enhanced_conversation_active = False
+                await send_message_to_enhanced_clients({"action": "conversation_stopped"})
 
 async def enhanced_chat_completion(prompt, system_message, mood_prompt, conversation_history=None):
     """Get chat completion from OpenAI using the specified model."""
@@ -636,19 +665,21 @@ async def start_enhanced_conversation(character=None, speed=None, model=None, vo
     """Start only after the previous conversation has finished stopping."""
     async with _conversation_lock:
         if enhanced_conversation_active:
-            return {"status": "already_running"}
-        return await _start_enhanced_conversation(character, speed, model, voice, transcriptionModel)
+            result = {"status": "already_running"}
+        else:
+            result = await _start_enhanced_conversation(character, speed, model, voice, transcriptionModel)
+
+        # Keep settings and playback events on the same ordered WebSocket.
+        await send_message_to_enhanced_clients({"action": "enhanced_state", **enhanced_session_state()})
+        return result
 
 
 async def _start_enhanced_conversation(character, speed, model, voice, transcriptionModel):
     global enhanced_conversation_active, enhanced_conversation_task, enhanced_speed, enhanced_voice, enhanced_model, enhanced_transcription_model, conversation_history
     reset_enhanced_audio_controls()
-    
-    # Import get_current_character at the top level to avoid shadowing
-    from .shared import get_current_character as get_character
-    
+
     # Track previous character for history management
-    previous_character = get_character()
+    previous_character = get_current_character()
     
     # Set character if provided
     if character:
@@ -656,7 +687,7 @@ async def _start_enhanced_conversation(character, speed, model, voice, transcrip
         set_current_character(character)
     
     # Get current character after setting
-    current_character = get_character()
+    current_character = get_current_character()
     
     # Check if we're switching characters
     is_character_switch = previous_character != current_character
@@ -815,6 +846,8 @@ async def stop_enhanced_conversation():
 
 
 async def pause_enhanced_audio_playback():
+    if not enhanced_audio_playing or is_enhanced_audio_stop_requested():
+        return {"status": "not_playing"}
     request_enhanced_audio_pause()
     await send_message_to_enhanced_clients({"action": "audio_paused"})
     return {"status": "paused"}
