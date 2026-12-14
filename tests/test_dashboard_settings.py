@@ -1,9 +1,11 @@
 import re
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from fastapi.testclient import TestClient
 
 from app.main import _dashboard_model_providers, _dashboard_tts_providers, app
+from app.openai_tts import DEFAULT_TTS_MODEL, HOSTED_VOICES
 
 
 DASHBOARD_ENV_KEYS = (
@@ -13,6 +15,8 @@ DASHBOARD_ENV_KEYS = (
     "OPENAI_BASE_URL",
     "OPENAI_MODEL",
     "OPENAI_TTS_URL",
+    "OPENAI_TTS_VOICE",
+    "OPENAI_TTS_API_KEY",
     "XAI_API_KEY",
     "ANTHROPIC_API_KEY",
     "ANTHROPIC_BASE_URL",
@@ -108,6 +112,57 @@ def test_enhanced_selects_configured_model_before_javascript_runs(monkeypatch):
     html = client.get("/enhanced").text
     assert '<option value="gpt-6-luna" selected>' in html
     assert client.get("/enhanced_defaults").json()["model"] == "gpt-6-luna"
+
+
+def test_hosted_voice_pickers_use_supported_defaults(clean_dashboard_env, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    monkeypatch.setenv("OPENAI_TTS_VOICE", "unknown-voice")
+    monkeypatch.setattr("app.enhanced_logic.enhanced_voice", "marin")
+    client = TestClient(app)
+
+    dashboard = client.get("/").text
+    template = dashboard.split('id="voice-options-openai"', 1)[1].split("</template>", 1)[0]
+    assert 'data-initial="cedar"' in template
+    assert re.findall(r'<option value="([^"]+)"', template) == list(HOSTED_VOICES)
+
+    enhanced = client.get("/enhanced").text
+    assert select_values(enhanced, "voiceSelect") == list(HOSTED_VOICES)
+    assert '<option value="marin" selected>' in enhanced
+    assert 'id="ttsModelSelect"' not in enhanced
+    defaults = client.get("/enhanced_defaults").json()
+    assert defaults["voice"] == "marin"
+    assert defaults["tts_model"] == DEFAULT_TTS_MODEL
+
+
+@pytest.mark.parametrize("custom_key", [None, "local-only-key"])
+def test_custom_voice_discovery_keeps_clones_and_never_sends_cloud_key(
+    clean_dashboard_env, monkeypatch, custom_key
+):
+    monkeypatch.setenv("OPENAI_TTS_URL", "http://localhost:8881/v1/audio/speech")
+    monkeypatch.setenv("OPENAI_TTS_VOICE", "Jarvis")
+    monkeypatch.setenv("OPENAI_API_KEY", "cloud-only-key")
+    if custom_key:
+        monkeypatch.setenv("OPENAI_TTS_API_KEY", custom_key)
+
+    session = MagicMock()
+    session.__aenter__.return_value = session
+    monkeypatch.setattr("app.main.aiohttp.ClientSession", lambda: session)
+    get = session.get
+    result = get.return_value.__aenter__.return_value
+    result.status = 200
+    result.json = AsyncMock(return_value={"voices": ["Jarvis"]})
+    client = TestClient(app)
+    html = client.get("/").text
+    template = html.split('id="voice-options-openai"', 1)[1].split("</template>", 1)[0]
+    assert 'data-initial="Jarvis"' in template
+    assert "<option" not in template
+    assert client.get("/openai_tts_voices").json()["voices"] == [
+        {"id": "Jarvis", "name": "Jarvis"}
+    ]
+    assert get.call_args.args == ("http://localhost:8881/v1/voices",)
+    assert get.call_args.kwargs["allow_redirects"] is False
+    auth = get.call_args.kwargs["headers"].get("Authorization")
+    assert auth == (f"Bearer {custom_key}" if custom_key else None)
 
 
 def test_dashboard_lists_speechify_when_key_configured(clean_dashboard_env, monkeypatch):

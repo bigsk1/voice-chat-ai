@@ -7,7 +7,7 @@ Voice Chat AI is a project that allows you to interact with different AI charact
 
 You can run all locally, you can use openai for chat and voice, you can mix between the two. You can use ElevenLabs voices with ollama models all controlled from a Web UI. Use different chat providers like Anthropic, xAI, Ollama, OpenAI.
 
-WebRTC Real Time API with OpenAI you can have a real time conversation, interrupt the AI and have instant responses. You can also use OpenAI's new TTS model gpt-4o-mini-tts to make the AI more human like with emotions and expressive voices.
+OpenAI Realtime lets you interrupt a live voice conversation over WebRTC. For regular conversations, the dashboard and CLI can read replies aloud with OpenAI or an OpenAI-compatible speech server.
 
 Check out the game and story documentation:
 - [Games Documentation](docs/games.md): Play interactive games with various game master characters.
@@ -34,7 +34,7 @@ Get up and running fast with Voice Chat AI! 🔊
 - **Supports OpenAI, xAI, Anthropic or Ollama language models**: Choose the model that best fits your needs.
 - **Provides text-to-speech synthesis using Spark-TTS or OpenAI TTS or ElevenLabs or Kokoro TTS or Typecast or Speechify**: Enjoy natural and expressive voices with optional local voice cloning.
 - **Provides speech to speech using OpenAI Realtime API**: Have a real time conversation with AI characters, interrupt the AI and have instant responses.
-- **OpenAI Enhanced Mode TTS Model**: Uses emotions and prompts to make the AI more human like.
+- **OpenAI Enhanced Mode** uses character and mood instructions to guide vocal delivery.
 - **Flexible transcription options**: Uses OpenAI transcription by default, with option to use Local Faster Whisper.
 - **Analyzes user mood and adjusts AI responses accordingly**: Get personalized responses based on your mood from sentiment analysis.
 - **WebUI or Terminal usage**: Run with your preferred method , but recommend the ui as you can change characters, model providers, speech providers, voices, ect. on the fly.
@@ -151,6 +151,14 @@ To use Kokoro TTS:
 2. Start the Voice Chat AI application normally
 
 Kokoro TTS operates locally on your machine or local network, requiring no API key or internet connection once installed. The server supports GPU acceleration for faster processing if you have compatible NVIDIA hardware.
+
+### OpenAI speech
+
+Set `TTS_PROVIDER=openai` and `OPENAI_API_KEY`. Leave `OPENAI_TTS_URL` at its default or omit it. Voice Chat AI reads each reply through a separate WebSocket connection to OpenAI using `gpt-realtime-2.1-mini`. Your chat provider and transcription settings stay independent.
+
+When upgrading, existing hosted settings for `tts-1`, `tts-1-hd` and `gpt-4o-mini-tts` switch automatically. Set `OPENAI_TTS_VOICE` to `alloy`, `ash`, `ballad`, `cedar`, `coral`, `echo`, `marin`, `sage`, `shimmer` or `verse`. Unsupported voices, including `onyx`, `nova` and `fable`, fall back to `cedar`. See [OpenAI’s speech migration guidance](https://developers.openai.com/api/docs/guides/text-to-speech).
+
+For a compatible server, set `OPENAI_TTS_URL` to its full speech endpoint. The dashboard and CLI send `OPENAI_MODEL_TTS` (default `tts-1`) and `OPENAI_TTS_VOICE` to that server. If it requires authentication, put its token in `OPENAI_TTS_API_KEY`. The app no longer forwards `OPENAI_API_KEY` to custom speech servers. Use a direct URL with a trusted certificate if you use HTTPS.
 
 ### Qwen3 TTS (OpenAI-compatible, local) - Optional
 
@@ -528,12 +536,7 @@ http://localhost:8000/
 
 ![Image](https://github.com/user-attachments/assets/5c62bbfc-7f1d-48a8-8a83-4a2488a1bc0b)
 
-OpenAI Enhanced Mode is a new feature that allows you to use the OpenAI API to generate TTS and transcription. It uses the `gpt-4o-mini-tts` and `gpt-4o-mini-transcribe` models.
-You can learn more about it here: https://platform.openai.com/docs/guides/text-to-speech
-
-You can find the demo here: https://www.openai.fm/
-
-By adding Voice Instructions in the system prompt you can guide the AI to respond in a certain way.
+Enhanced Mode uses hosted OpenAI speech even when the dashboard uses a local server. Select a voice and transcription model on the Enhanced page. The character’s `VOICE INSTRUCTIONS` and mood settings guide how the voice reads each reply.
 
 ## OpenAI Realtime
 

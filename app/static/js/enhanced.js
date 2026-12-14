@@ -15,15 +15,11 @@ document.addEventListener("DOMContentLoaded", function() {
     const characterSelect = document.getElementById('characterSelect');
     const voiceSelect = document.getElementById('voiceSelect');
     const modelSelect = document.getElementById('modelSelect');
-    const ttsModelSelect = document.getElementById('ttsModelSelect');
     const transcriptionModelSelect = document.getElementById('transcriptionModelSelect');
     const liveContextToggle = document.getElementById('liveContextToggle');
     const liveContextBody = document.getElementById('liveContextBody');
     const liveContextContent = document.getElementById('liveContextContent');
     const liveContextState = document.getElementById('liveContextState');
-
-    // Default speed value (since we removed the speedSelect dropdown)
-    const defaultSpeed = "1.0";
 
     let isRecording = false;
     let hasStarted = false;
@@ -399,9 +395,7 @@ document.addEventListener("DOMContentLoaded", function() {
         const settings = {
             character: characterSelect.value,
             voice: voiceSelect.value,
-            speed: defaultSpeed,
             model: modelSelect.value,
-            ttsModel: ttsModelSelect.value,
             transcriptionModel: transcriptionModelSelect.value
         };
         
@@ -586,16 +580,6 @@ document.addEventListener("DOMContentLoaded", function() {
                     // Set default character
                     if (data.character && characterSelect.querySelector(`option[value="${data.character}"]`)) {
                         characterSelect.value = data.character;
-                    }
-                    
-                    // Set default voice
-                    if (data.voice && voiceSelect.querySelector(`option[value="${data.voice}"]`)) {
-                        voiceSelect.value = data.voice;
-                    }
-                    
-                    // Set default TTS model
-                    if (data.tts_model && ttsModelSelect.querySelector(`option[value="${data.tts_model}"]`)) {
-                        ttsModelSelect.value = data.tts_model;
                     }
                     
                     // Set default transcription model

@@ -32,6 +32,9 @@ from .story_time import (
 from .transcription import STT_SILENCE_DURATION, STT_SILENCE_THRESHOLD
 from .chat_models import OPENAI_CHAT_URL, normalize_anthropic_model, normalize_openai_model
 from .openai_compat import build_openai_chat_payload
+from .openai_tts import (
+    SpeechError, is_custom_openai_tts_url, normalize_hosted_voice, speech_settings, synthesize_speech,
+)
 from .speechify_compat import speechify_caller_headers
 from .xai_compat import build_xai_chat_payload, normalize_xai_model, xai_chat_timeout
 
@@ -44,11 +47,16 @@ torch = None
 
 audio_playback_stop_requested = False
 audio_playback_pause_requested = False
+_pending_openai_speech = set()
 
 def request_audio_playback_stop():
     global audio_playback_stop_requested, audio_playback_pause_requested
     audio_playback_stop_requested = True
     audio_playback_pause_requested = False
+    # A quick restart resets the stop flag before a slow speech request finishes.
+    # Cancel just the in-flight speech, including screenshot narration.
+    for task in tuple(_pending_openai_speech):
+        task.cancel()
 
 def reset_audio_playback_stop():
     global audio_playback_stop_requested, audio_playback_pause_requested
@@ -72,9 +80,7 @@ def is_audio_playback_pause_requested():
 MODEL_PROVIDER = os.getenv('MODEL_PROVIDER', 'openai')
 CHARACTER_NAME = os.getenv('CHARACTER_NAME', 'wizard')
 TTS_PROVIDER = os.getenv('TTS_PROVIDER', 'openai')
-OPENAI_TTS_URL = os.getenv('OPENAI_TTS_URL', 'https://api.openai.com/v1/audio/speech')
-OPENAI_TTS_VOICE = os.getenv('OPENAI_TTS_VOICE', 'alloy')
-OPENAI_MODEL_TTS = os.getenv('OPENAI_MODEL_TTS', 'gpt-4o-mini-tts')
+OPENAI_TTS_URL, OPENAI_MODEL_TTS, OPENAI_TTS_VOICE = speech_settings()
 OPENAI_API_KEY = os.getenv('OPENAI_API_KEY')
 OPENAI_MODEL = normalize_openai_model(os.getenv('OPENAI_MODEL'))
 OPENAI_BASE_URL = os.getenv('OPENAI_BASE_URL', OPENAI_CHAT_URL)
@@ -246,8 +252,10 @@ def init_anthropic_model(model_name):
 
 def init_openai_tts_voice(voice_name):
     global OPENAI_TTS_VOICE
-    OPENAI_TTS_VOICE = voice_name
-    print(f"Switched to OpenAI TTS voice: {voice_name}")
+    OPENAI_TTS_VOICE = (
+        voice_name if is_custom_openai_tts_url(OPENAI_TTS_URL) else normalize_hosted_voice(voice_name)
+    )
+    print(f"Switched to OpenAI TTS voice: {OPENAI_TTS_VOICE}")
 
 def init_elevenlabs_tts_voice(voice_name):
     global ELEVENLABS_TTS_VOICE
@@ -395,47 +403,21 @@ print(f"{NEON_GREEN}Text-to-Speech provider: {TTS_PROVIDER}{RESET_COLOR}")
 print(f"To stop chatting say Quit or Exit. One moment please loading...")
 
 async def process_and_play(prompt, audio_file_pth):
-    # Always get the current character name to ensure we have the right audio file
-    current_character = get_current_character()
-    
-    # Update characters_folder path to point to the current character's folder
-    current_characters_folder = os.path.join(project_dir, 'characters', current_character)
-    
-    # Override the provided audio path with the current character's audio file
-    # This ensures we always use the correct character voice even after switching
-    current_audio_file = os.path.join(current_characters_folder, f"{current_character}.wav")
-    
-    # Fall back to the provided path if the current character file doesn't exist
-    # Could just point to one fallback .wav file for all characters but this works.
-    if not os.path.exists(current_audio_file):
-        current_audio_file = audio_file_pth
-        print(f"Warning: Using fallback audio file as {current_audio_file} not found")
-    else:
-        # Using current character audio without printing to CLI
-        pass
-        
     if TTS_PROVIDER == 'openai':
         output_path = os.path.join(output_dir, 'output.wav')
         try:
             await openai_text_to_speech(prompt, output_path)
-            # print(f"Generated audio file at: {output_path}")
-            if os.path.exists(output_path):
-                print("Playing generated audio...")
-                await send_message_to_clients(json.dumps({"action": "ai_start_speaking"}))
+            if is_audio_playback_stop_requested():
+                return
+            await send_message_to_clients(json.dumps({"action": "ai_start_speaking"}))
+            try:
                 await play_audio(output_path)
+            finally:
                 await send_message_to_clients(json.dumps({"action": "ai_stop_speaking"}))
-            else:
-                print("Error: Audio file not found.")
-                await send_message_to_clients(json.dumps({
-                    "action": "error",
-                    "message": "Failed to generate audio with OpenAI TTS"
-                }))
-        except Exception as e:
-            print(f"Error in OpenAI TTS: {str(e)}")
-            await send_message_to_clients(json.dumps({
-                "action": "error",
-                "message": f"OpenAI TTS error: {str(e)}"
-            }))
+        except Exception as exc:
+            detail = str(exc) if isinstance(exc, SpeechError) else "Could not play OpenAI speech."
+            print(f"OpenAI TTS error: {detail}")
+            await send_message_to_clients({"action": "error", "message": detail})
     elif TTS_PROVIDER == 'elevenlabs':
         output_path = os.path.join(output_dir, 'output.mp3')
         success = await elevenlabs_text_to_speech(prompt, output_path)
@@ -489,6 +471,13 @@ async def process_and_play(prompt, audio_file_pth):
     elif TTS_PROVIDER == 'sparktts':
         if sparktts_model is not None:
             try:
+                # Only Spark-TTS needs the active character's reference recording.
+                character = get_current_character()
+                current_audio_file = audio_file_pth
+                if character:
+                    reference = Path(project_dir) / "characters" / character / f"{character}.wav"
+                    if reference.is_file():
+                        current_audio_file = reference
                 # Spark-TTS inference
                 wav_np = await asyncio.to_thread(
                     sparktts_model.inference,
@@ -588,50 +577,17 @@ def save_pcm_as_wav(pcm_data: bytes, file_path: str, sample_rate: int = 24000, c
     finally:
         wav_file.close()
 
-async def openai_text_to_speech(prompt, output_path):
-    file_extension = Path(output_path).suffix.lstrip('.').lower()
-
-    voice_speed = float(os.getenv("VOICE_SPEED", "1.0"))
-
-    async with aiohttp.ClientSession() as session:
-        if file_extension == 'wav':
-            pcm_data = await fetch_pcm_audio(OPENAI_MODEL_TTS, OPENAI_TTS_VOICE, prompt, OPENAI_TTS_URL, session)
-            save_pcm_as_wav(pcm_data, output_path)
-        else:
-            try:
-                async with session.post(
-                    url=OPENAI_TTS_URL,
-                    headers={"Authorization": f"Bearer {OPENAI_API_KEY}", "Content-Type": "application/json"},
-                    json={"model": OPENAI_MODEL_TTS, "voice": OPENAI_TTS_VOICE, "input": prompt, "response_format": file_extension, "speed": voice_speed},
-                    timeout=30
-                ) as response:
-                    response.raise_for_status()
-                    with open(output_path, 'wb') as f:
-                        async for chunk in response.content.iter_chunked(8192):
-                            f.write(chunk)
-
-                print("Audio generated successfully with OpenAI.")
-            except aiohttp.ClientError as e:
-                print(f"Error during OpenAI TTS: {e}")
-
-async def fetch_pcm_audio(model: str, voice: str, input_text: str, api_url: str, session: aiohttp.ClientSession) -> bytes:
-    pcm_data = io.BytesIO()
-    
+async def openai_text_to_speech(prompt, output_path, *, custom_format="pcm"):
+    task = asyncio.create_task(synthesize_speech(
+        prompt, output_path, voice=OPENAI_TTS_VOICE, speed=VOICE_SPEED, url=OPENAI_TTS_URL,
+        model=OPENAI_MODEL_TTS, api_key=OPENAI_API_KEY, custom_format=custom_format,
+    ))
+    _pending_openai_speech.add(task)
     try:
-        async with session.post(
-            url=api_url,
-            headers={"Authorization": f"Bearer {OPENAI_API_KEY}", "Content-Type": "application/json"},
-            json={"model": model, "voice": voice, "input": input_text, "response_format": 'pcm'},
-            timeout=30
-        ) as response:
-            response.raise_for_status()
-            async for chunk in response.content.iter_chunked(8192):
-                pcm_data.write(chunk)
-    except aiohttp.ClientError as e:
-        print(f"An error occurred while trying to fetch the audio stream: {e}")
-        raise
+        await task
+    finally:
+        _pending_openai_speech.discard(task)
 
-    return pcm_data.getvalue()
 
 def xai_tts_file_extension():
     codec = XAI_TTS_FORMAT.lower()
@@ -1594,11 +1550,14 @@ async def execute_once(question_prompt):
 
     print(text_response)
 
-    await generate_speech(text_response, temp_audio_path)
-
-    await play_audio(temp_audio_path)
-
-    os.remove(image_path)
+    try:
+        await generate_speech(text_response, temp_audio_path)
+        await play_audio(temp_audio_path)
+    except SpeechError as exc:
+        print(f"OpenAI TTS error: {exc}")
+        await send_message_to_clients({"action": "error", "message": str(exc)})
+    finally:
+        os.remove(image_path)
     return text_response
 
 async def execute_screenshot_and_analyze():
@@ -1743,16 +1702,7 @@ async def fallback_to_openai_image_analysis(encoded_image, question_prompt):
 
 async def generate_speech(text, temp_audio_path):
     if TTS_PROVIDER == 'openai':
-        headers = {"Content-Type": "application/json", "Authorization": f"Bearer {OPENAI_API_KEY}"}
-        payload = {"model": OPENAI_MODEL_TTS, "voice": OPENAI_TTS_VOICE, "speed": float(VOICE_SPEED), "input": text, "response_format": "wav"}
-        async with aiohttp.ClientSession() as session:
-            async with session.post(OPENAI_TTS_URL, headers=headers, json=payload, timeout=30) as response:
-                if response.status == 200:
-                    with open(temp_audio_path, "wb") as audio_file:
-                        audio_file.write(await response.read())
-                else:
-                    print(f"Failed to generate speech: {response.status} - {await response.text()}")
-
+        await openai_text_to_speech(text, temp_audio_path, custom_format="wav")
     elif TTS_PROVIDER == 'elevenlabs':
         await elevenlabs_text_to_speech(text, temp_audio_path)
     

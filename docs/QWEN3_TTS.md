@@ -15,11 +15,7 @@ Good fit if you want **local TTS faster than Spark-TTS** and **more voice choice
 
 ## What Voice Chat AI supports today
 
-Voice Chat AI does **not** have a dedicated `qwen` TTS provider. Integration uses the existing **`openai` TTS path** by pointing `OPENAI_TTS_URL` at your local Qwen server. That works for **normal conversation mode** (dashboard / CLI when `TTS_PROVIDER=openai`).
-
-**STT timing** (`STT_SILENCE_DURATION`, `STT_SILENCE_THRESHOLD`) and **TTS HTTP timeouts** are the same whether `OPENAI_TTS_URL` is cloud or custom — only the host changes; silence detection and `timeout=30` on speech requests are unchanged.
-
-**OpenAI Enhanced Mode** always calls OpenAI’s cloud TTS API. Local Qwen is **not** used there unless you change that mode in code later.
+Use `TTS_PROVIDER=openai` with `OPENAI_TTS_URL` pointing at Qwen. The dashboard and CLI use this server for conversation and screenshot narration. The app allows 90 seconds for each speech request, including model startup. OpenAI Enhanced Mode always uses hosted OpenAI speech.
 
 Character `.wav` files under `characters/` are used for **Spark-TTS cloning only**. For Qwen, register voices on the **Qwen server** (see below), then set `OPENAI_TTS_VOICE` to that name.
 
@@ -55,7 +51,7 @@ First synthesis after idle may be slow while the model loads (~4.5GB VRAM). The 
 
 ## 2. Configure Voice Chat AI (`.env`)
 
-Use the **OpenAI TTS provider** with a **local URL**. No OpenAI API key is required for local Qwen; any non-empty value satisfies the client.
+Local Qwen works without an OpenAI API key. If your server requires authentication, set `OPENAI_TTS_API_KEY` to its token for voice discovery and speech. `OPENAI_API_KEY` stays with OpenAI.
 
 ```env
 # Use the OpenAI-compatible client in Voice Chat AI
@@ -63,7 +59,6 @@ TTS_PROVIDER=openai
 
 # Point at your Qwen server (not api.openai.com)
 OPENAI_TTS_URL=http://localhost:8881/v1/audio/speech
-OPENAI_API_KEY=not-needed
 
 # Qwen expects model name tts-1 (or tts-1-hd if your server supports it)
 OPENAI_MODEL_TTS=tts-1
@@ -81,7 +76,7 @@ VOICE_SPEED=1.0
 
 **Female:** Lucy, Carmen, Caroline, Joanne, Victoria, Natasha, Bianca, Cecile, Emmaline, Monika, Tally, Villain  
 
-Run `curl http://localhost:8881/v1/voices` for the authoritative list on your install.
+Run `curl http://localhost:8881/v1/voices` to see which voices and aliases your server advertises.
 
 ### Docker / remote host
 
@@ -97,7 +92,7 @@ Adjust host/port to match your network.
 
 In the dashboard, set **TTS Provider** to **openai** (not kokoro or sparktts).
 
-When `OPENAI_TTS_URL` is **not** the default OpenAI cloud speech URL, the app fetches voices from your server (`GET …/v1/voices`) and fills the **TTS Voice (local)** dropdown automatically. Your `.env` voice (e.g. `Jarvis`) is selected when it exists in that list.
+The dashboard fetches voices from your server at `GET /v1/voices` and fills the **Voice** dropdown. It selects the name in `OPENAI_TTS_VOICE` when available.
 
 ---
 
@@ -141,8 +136,12 @@ If `test.wav` plays, use the same URL and voice settings in `.env` above.
 - Confirm Qwen is up: `curl http://localhost:8881/health`
 - Confirm `OPENAI_TTS_URL` ends with `/v1/audio/speech`
 - Confirm `OPENAI_TTS_VOICE` exists on the server (`/v1/voices`)
-- Use `OPENAI_MODEL_TTS=tts-1` (not `gpt-4o-mini-tts` — that is for OpenAI cloud, Qwen expects tts-1)
+- Set `OPENAI_MODEL_TTS=tts-1` or use a model name supported by your server.
 - Restart Voice Chat AI after `.env` changes
+
+### A listed voice returns HTTP 500
+
+The Qwen Base model needs a sample for each voice. The server can advertise an alias like `echo` even when its mapped sample is missing. Try an installed voice like `Jarvis` with `OPENAI_MODEL_TTS=tts-1`. Changing just the URL can leave a hosted model or voice selected.
 
 ### First reply is very slow
 
@@ -184,7 +183,6 @@ If `test.wav` plays, use the same URL and voice settings in `.env` above.
 ```env
 TTS_PROVIDER=openai
 OPENAI_TTS_URL=http://localhost:8881/v1/audio/speech
-OPENAI_API_KEY=not-needed
 OPENAI_MODEL_TTS=tts-1
 OPENAI_TTS_VOICE=Jarvis
 VOICE_SPEED=1.0

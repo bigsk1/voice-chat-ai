@@ -578,24 +578,19 @@ document.addEventListener("DOMContentLoaded", function() {
         }
 
         const preferred = configuredSelection('voice', provider);
-        let options = [];
+        let options = templateOptions('voice', provider);
+        const hostedOpenAI = provider === 'openai' && options.length > 0;
         let emptyLabel = 'No voices available';
         showPlaceholder(voiceSelect, 'Loading voices…');
         try {
-            if (provider === 'openai') {
+            if (provider === 'openai' && !hostedOpenAI) {
                 const data = await fetchVoiceData('/openai_tts_voices');
                 if (!isCurrent()) return;
-                if (data.local) {
-                    options = Array.isArray(data.voices) ? data.voices : [];
-                    voiceHint.textContent = data.error
-                        ? 'Local voice list unavailable; using the configured voice if available.'
-                        : 'Voices from your OpenAI-compatible TTS server.';
-                } else {
-                    options = templateOptions('voice', provider);
-                }
-            } else if (provider === 'xai') {
-                options = templateOptions('voice', provider);
-            } else {
+                options = Array.isArray(data.voices) ? data.voices : [];
+                voiceHint.textContent = data.error
+                    ? 'Local voice list unavailable; using the configured voice if available.'
+                    : 'Voices from your OpenAI-compatible TTS server.';
+            } else if (provider !== 'xai' && !hostedOpenAI) {
                 const paths = {
                     elevenlabs: '/elevenlabs_voices',
                     kokoro: '/kokoro_voices',
@@ -624,7 +619,7 @@ document.addEventListener("DOMContentLoaded", function() {
         }
 
         if (!isCurrent()) return;
-        fillSelect(voiceSelect, options, preferred, emptyLabel);
+        fillSelect(voiceSelect, options, preferred, emptyLabel, !hostedOpenAI);
         if (!voiceSelect.disabled) {
             selectedVoices[provider] = voiceSelect.value;
             sendSetting(voiceActions[provider], 'voice', voiceSelect.value);
